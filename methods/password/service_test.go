@@ -39,7 +39,7 @@ func (m *accountMemory) admit(
 		return nil, err
 	}
 
-	exempted, err := m.gate.Admit(ctx, subject, tenants, m.gate.policies)
+	exempted, err := m.gate.Fence(ctx, subject, tenants, m.gate.policies)
 	if errors.Is(err, ErrSSORequired) {
 		return nil, denied
 	}

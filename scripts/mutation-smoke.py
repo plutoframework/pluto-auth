@@ -716,7 +716,55 @@ def main():
                 print(output, flush=True)
 
     print(counts)
-    raise SystemExit(0 if counts["killed"] == len(MUTATIONS) else 1)
+    raise SystemExit(0 if counts["killed"    (
+        'fence skips the membership re-read',
+        'methods/password/signin_gate.go',
+        'current, err := g.Memberships(ctx, subject)',
+        'current, err := early, error(nil)',
+        './methods/password',
+        'TestGateMembershipAddedBeforeCommitCreatesNoSession',
+    ),
+    (
+        'fence skips the membership re-read (reset)',
+        'methods/password/signin_gate.go',
+        'current, err := g.Memberships(ctx, subject)',
+        'current, err := early, error(nil)',
+        './methods/password',
+        'TestGateResetRefusedForLateMember',
+    ),
+    (
+        'fence ignores tenants added by the re-read',
+        'methods/password/signin_gate.go',
+        'more, err := g.Admit(ctx, subject, added, policies)',
+        'more, err := g.Admit(ctx, subject, added[:0], policies)',
+        './methods/password',
+        'TestGateMembershipAddedBeforeCommitCreatesNoSession',
+    ),
+    (
+        'store fence skips the membership re-read',
+        'methods/password/signin_gate.go',
+        'current, err := g.Memberships(ctx, subject)',
+        'current, err := early, error(nil)',
+        './stores/postgres',
+        'TestPostgresMembershipAddedAfterEarlyReadCreatesNoSession',
+    ),
+    (
+        'store reset fence skips the membership re-read',
+        'methods/password/signin_gate.go',
+        'current, err := g.Memberships(ctx, subject)',
+        'current, err := early, error(nil)',
+        './stores/postgres',
+        'TestPostgresMembershipAddedAfterEarlyReadDeniesReset',
+    ),
+    (
+        'second-factor fence skips the membership re-read',
+        'methods/password/signin_gate.go',
+        'current, err := g.Memberships(ctx, subject)',
+        'current, err := early, error(nil)',
+        './stores/postgres/totp',
+        'TestSSOMembershipAddedMidCommitDeniesSecondFactorSession',
+    ),
+] == len(MUTATIONS) else 1)
 
 
 if __name__ == "__main__":

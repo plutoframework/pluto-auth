@@ -17,7 +17,8 @@ import (
 func (s *Store) Commit(ctx context.Context, c totp.Commit) error {
 
 	// A sign-in completion creates a session, so a password-primary one passes
-	// the SSO-required gate. Membership is read before any lock is taken.
+	// the SSO-required gate. Membership is read before any lock is taken
+	// and re-read under the tenant locks by Admit.
 	var admission *postgres.Admission
 
 	if c.Pending.Action == totp.SignIn &&

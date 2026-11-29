@@ -10,15 +10,48 @@ import (
 )
 
 type gateMembership struct {
+	mu      sync.Mutex
 	tenants map[string][]string
 	err     error
+	calls   int
+
+	// switchAfter makes lookups return next once this many lookups happened.
+	switchAfter int
+	next        map[string][]string
+
+	// failAfter makes lookups return failErr once this many lookups happened.
+	failAfter int
+	failErr   error
 }
 
 func (m *gateMembership) SubjectTenants(
 	_ context.Context,
 	subject string,
 ) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.calls++
+	if m.failErr != nil && m.calls > m.failAfter {
+		return nil, m.failErr
+	}
+
+	if m.switchAfter > 0 && m.calls > m.switchAfter {
+		return m.next[subject], m.err
+	}
+
 	return m.tenants[subject], m.err
+}
+
+// setLate makes lookups return next after skip more lookups; skip 0 resets.
+func (m *gateMembership) setLate(skip int, next map[string][]string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.switchAfter, m.next = 0, next
+	if skip > 0 {
+		m.switchAfter = m.calls + skip
+	}
 }
 
 type gatePolicies struct {
@@ -501,5 +534,92 @@ func TestServiceRequiresFencedStoreForGate(t *testing.T) {
 		&testLimiter{}, &recordingSender{}, auth.DefaultConfig(),
 		config); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("store without a gate accepted: %v", err)
+	}
+}
+
+// Sign-in reads membership three times: the service's early check, the store's
+// pre-lock read and the re-read inside the fence. These tests change it after
+// the second read, the window between the early read and the commit.
+func TestGateMembershipAddedBeforeCommitCreatesNoSession(t *testing.T) {
+	f := newGateFixture(t, nil)
+	f.policies.required["acme"] = true
+	f.membership.switchAfter = 2
+	f.membership.next = map[string][]string{f.subject: {"acme"}}
+
+	issued, err := f.signIn()
+	if !errors.Is(err, ErrInvalidCredentials) || issued.Token != "" {
+		t.Fatalf("sign-in after a late membership: %v", err)
+	}
+
+	if f.store.creates != 0 {
+		t.Fatal("a session row was written for a late SSO member")
+	}
+}
+
+func TestGateLateMemberExemptionIsRecorded(t *testing.T) {
+	f := newGateFixture(t, func(context.Context, string, string) bool {
+		return true
+	})
+	f.policies.required["acme"] = true
+	f.membership.switchAfter = 2
+	f.membership.next = map[string][]string{f.subject: {"acme"}}
+
+	if _, err := f.signIn(); err != nil {
+		t.Fatalf("exempt late member: %v", err)
+	}
+
+	if len(f.events.events) != 1 || f.events.events[0].Tenant != "acme" ||
+		f.events.events[0].Actor != f.subject {
+		t.Fatalf("exemption events: %+v", f.events.events)
+	}
+}
+
+func TestGateLateMemberOfOpenTenantSignsIn(t *testing.T) {
+	f := newGateFixture(t, nil)
+	f.membership.switchAfter = 2
+	f.membership.next = map[string][]string{f.subject: {"open"}}
+
+	if _, err := f.signIn(); err != nil {
+		t.Fatalf("late member of a tenant without the flag: %v", err)
+	}
+}
+
+func TestGateMembershipRereadFailureInsideFenceDenies(t *testing.T) {
+	f := newGateFixture(t, nil)
+	f.membership.failAfter = 2
+	f.membership.failErr = errors.New("directory down")
+
+	if _, err := f.signIn(); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("want fail-closed, got %v", err)
+	}
+
+	if f.store.creates != 0 {
+		t.Fatal("a session row was written while membership failed")
+	}
+}
+
+func TestGateResetRefusedForLateMember(t *testing.T) {
+	f := newGateFixture(t, nil)
+	ctx := context.Background()
+
+	if err := f.service.RequestRecovery(ctx, "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+
+	token := f.sender.last().Token
+	f.policies.required["acme"] = true
+
+	f.membership.setLate(2, map[string][]string{f.subject: {"acme"}})
+
+	if err := f.service.ResetPassword(
+		ctx, token, []byte(newPassword)); !errors.Is(
+		err, ErrInvalidChallenge) {
+		t.Fatalf("reset for a late member: %v", err)
+	}
+
+	f.membership.setLate(0, nil)
+
+	if _, err := f.signIn(); err != nil {
+		t.Fatalf("a refused reset changed the password: %v", err)
 	}
 }

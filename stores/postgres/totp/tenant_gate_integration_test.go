@@ -18,12 +18,25 @@ type tableGate struct {
 	pool   *pgxpool.Pool
 	mu     sync.Mutex
 	events []password.Event
+
+	// hideFirst makes the first lookups return no tenants, simulating a
+	// membership added after the early read.
+	hideFirst int
+	calls     int
 }
 
 func (g *tableGate) SubjectTenants(
 	context.Context,
 	string,
 ) ([]string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.calls++
+	if g.calls <= g.hideFirst {
+		return nil, nil
+	}
+
 	return []string{"acme"}, nil
 }
 
@@ -38,6 +51,14 @@ func (g *tableGate) Record(_ context.Context, event password.Event) {
 	defer g.mu.Unlock()
 
 	g.events = append(g.events, event)
+}
+
+// hideNext hides the tenant from the next n lookups.
+func (g *tableGate) hideNext(n int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.hideFirst = g.calls + n
 }
 
 func (g *tableGate) setRequired(t *testing.T, value bool) {
@@ -172,5 +193,39 @@ func TestSSOExemptionRecordedOnlyForCommittedSecondFactorSession(
 		gate.events[0].Type != password.EventSSOExemptSignIn ||
 		gate.events[0].Tenant != "acme" || gate.events[0].Actor == "" {
 		t.Fatalf("events: %+v", gate.events)
+	}
+}
+
+// TestSSOMembershipAddedMidCommitDeniesSecondFactorSession hides the tenant
+// from the pre-lock read. Only the re-read inside the commit transaction sees
+// it; the refusal rolls back and the proof is not consumed.
+func TestSSOMembershipAddedMidCommitDeniesSecondFactorSession(t *testing.T) {
+	h, gate := gatedHarness(t, nil)
+	ctx := context.Background()
+
+	gate.setRequired(t, true)
+
+	browser := totp.Browser()
+	pending := h.begin(t, browser, totp.SignIn)
+	code := otp(h.seed, time.Now().Unix()/30)
+	before := h.sessions(t)
+
+	gate.hideNext(1)
+
+	if _, err := h.service.Finish(
+		ctx, pending.Challenge, browser, code, false, "",
+	); !errors.Is(err, totp.ErrDenied) {
+		t.Fatalf("late membership did not deny: %v", err)
+	}
+
+	if h.sessions(t) != before {
+		t.Fatal("a session row exists for a late SSO member")
+	}
+
+	gate.setRequired(t, false)
+
+	if _, err := h.service.Finish(
+		ctx, pending.Challenge, browser, code, false, ""); err != nil {
+		t.Fatalf("refusal consumed the proof: %v", err)
 	}
 }

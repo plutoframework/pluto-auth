@@ -59,6 +59,10 @@ type staticMembership struct {
 	// failAfter makes lookups fail once this many have happened (0: never).
 	failAfter int
 	calls     int
+
+	// hideFirst makes the first lookups return no tenants, simulating a
+	// membership that is added after the early read.
+	hideFirst int
 }
 
 func (m *staticMembership) SubjectTenants(
@@ -69,6 +73,10 @@ func (m *staticMembership) SubjectTenants(
 
 	if m.failAfter > 0 && m.calls > m.failAfter {
 		return nil, errors.New("directory unavailable")
+	}
+
+	if m.calls <= m.hideFirst {
+		return nil, nil
 	}
 
 	return m.tenants[subject], nil
@@ -452,8 +460,9 @@ func TestPostgresFenceFailsClosedWhenMembershipFails(t *testing.T) {
 	})
 	rig.member.tenants[rig.subject] = []string{"acme"}
 
-	// The early check (one lookup) passes; the fence's lookup fails.
-	rig.member.failAfter = rig.member.calls + 1
+	// The early check and the pre-lock read pass; the re-read inside the
+	// fence fails.
+	rig.member.failAfter = rig.member.calls + 2
 
 	before := rig.sessions(t)
 
@@ -583,4 +592,62 @@ func gateOther(t *testing.T, rig *policyRig) *password.SignInGate {
 	}
 
 	return gate
+}
+
+// TestPostgresMembershipAddedAfterEarlyReadCreatesNoSession adds the subject
+// to an SSO-required tenant after the early and pre-lock reads. Only the
+// re-read under the tenant locks can see it.
+func TestPostgresMembershipAddedAfterEarlyReadCreatesNoSession(t *testing.T) {
+	rig := newPolicyRig(t, nil)
+	ctx := context.Background()
+
+	rig.member.tenants[rig.subject] = []string{"acme"}
+	rig.setRequired(t, "acme", true)
+
+	// Lookups: service early check, pre-lock read, then the fence re-read.
+	rig.member.hideFirst = rig.member.calls + 2
+	rig.policies.stale = true
+
+	before := rig.sessions(t)
+
+	issued, err := rig.service.SignIn(
+		ctx, "alice@example.com", []byte(enrollmentPassword))
+	if !errors.Is(err, password.ErrInvalidCredentials) || issued.Token != "" {
+		t.Fatalf("late membership was not refused: %v", err)
+	}
+
+	if rig.sessions(t) != before {
+		t.Fatal("a session row exists for a late SSO member")
+	}
+}
+
+func TestPostgresMembershipAddedAfterEarlyReadDeniesReset(t *testing.T) {
+	rig := newPolicyRig(t, nil)
+	ctx := context.Background()
+
+	if err := rig.service.RequestRecovery(
+		ctx, "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+
+	token := rig.sender.last().Token
+
+	rig.member.tenants[rig.subject] = []string{"acme"}
+	rig.setRequired(t, "acme", true)
+
+	rig.member.hideFirst = rig.member.calls + 2
+	rig.policies.stale = true
+
+	if err := rig.service.ResetPassword(ctx, token,
+		[]byte(replacementPassword)); !errors.Is(
+		err, password.ErrInvalidChallenge) {
+		t.Fatalf("reset for a late SSO member: %v", err)
+	}
+
+	rig.setRequired(t, "acme", false)
+
+	if _, err := rig.service.SignIn(ctx, "alice@example.com",
+		[]byte(enrollmentPassword)); err != nil {
+		t.Fatalf("password changed by a refused reset: %v", err)
+	}
 }

@@ -13,7 +13,8 @@ func (s *LocalStore) Create(ctx context.Context, digest auth.Digest,
 	session auth.Session,
 ) error {
 
-	// The host membership lookup runs before any lock is taken.
+	// The first host membership lookup runs before any lock is taken; Admit
+	// re-reads it under the tenant locks.
 	var admission *Admission
 
 	if password.FencedIssuance(session) {

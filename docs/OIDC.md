@@ -234,10 +234,15 @@ cannot be deployed by accident. With the gate set:
 - Tenants without the flag, and subjects outside every SSO-required tenant, are
   unchanged.
 
-The host's `TenantMembership` is called before any lock is taken. Its
-`Exempt` predicate is called inside the issuance transaction (only for a
-required tenant the subject belongs to), so it must be fast and must not call
-back into the auth store.
+The host's `TenantMembership` is called twice per decision: once before any lock
+is taken (a slow directory then never delays an account lock), and again inside
+the issuance transaction, after the account and tenant locks are held. The
+re-read closes the window in which a subject is added to an SSO-required tenant
+between the early read and the commit: any tenant that appeared is locked and
+evaluated too, and a re-read failure denies (fail closed). A membership change
+that lands after the re-read is indistinguishable from one after the commit.
+Membership and the `Exempt` predicate therefore both run inside the issuance
+transaction, so they must be fast and must not call back into the auth store.
 
 **Break-glass exemption.** `Exempt(ctx, subject, tenantKey) bool` is supplied
 by the host (so auth takes no authorization library). A subject that is
@@ -253,8 +258,8 @@ still resolve by issuer and subject and a matching email never merges accounts.
 `oidc.Event` and `password.Event` are separate types because the modules do not
 share a dependency; adapt both to one host sink.
 
-**Limits.** Membership is read once per decision, so a membership or policy
-change applies to the next sign-in, not retroactively to existing sessions. The
+**Limits.** Membership is read under the locks at decision time, so a
+membership or policy change applies to the next sign-in, not retroactively to existing sessions. The
 fence is implemented for the PostgreSQL stores; a custom `AccountStore` must
 implement `password.GatedStore` with equivalent atomicity. The password module cannot enforce SSO for
 sign-in methods it does not own. Tests use in-memory fakes and a disposable

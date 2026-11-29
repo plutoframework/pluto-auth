@@ -133,7 +133,8 @@ func (g *SignInGate) Verify(ctx context.Context, subject string) error {
 }
 
 // Memberships asks the host for the subject's tenant keys and validates them.
-// Stores call it BEFORE taking account locks so a slow host never holds one.
+// Stores call it BEFORE taking account locks so a slow host never holds one,
+// then Fence re-reads it under the locks.
 // An error, an invalid key or too many tenants fails closed.
 func (g *SignInGate) Memberships(
 	ctx context.Context,
@@ -204,6 +205,52 @@ func (g *SignInGate) Admit(
 	}
 
 	return exempted, nil
+}
+
+// Fence is the issuance-fence decision. early is the membership read before
+// the store took its account lock; policies is bound to the store's transaction
+// and, once it has read a tenant's flag, keeps that tenant's policy stable until
+// commit. Fence first admits early, then re-reads membership and admits every
+// tenant that appeared since, so a subject added to an SSO-required tenant
+// between the early read and the commit is refused instead of keeping a
+// password session. A re-read failure fails closed. Tenants the subject left
+// stay evaluated, which can only refuse more. It returns the tenants whose
+// exemption allowed the sign-in.
+func (g *SignInGate) Fence(
+	ctx context.Context,
+	subject string,
+	early []string,
+	policies SSOPolicies,
+) ([]string, error) {
+	exempted, err := g.Admit(ctx, subject, early, policies)
+	if err != nil {
+		return nil, err
+	}
+
+	current, err := g.Memberships(ctx, subject)
+	if err != nil {
+		return nil, err
+	}
+
+	known := make(map[string]struct{}, len(early))
+	for _, tenant := range early {
+		known[tenant] = struct{}{}
+	}
+
+	added := make([]string, 0, len(current))
+
+	for _, tenant := range current {
+		if _, seen := known[tenant]; !seen {
+			added = append(added, tenant)
+		}
+	}
+
+	more, err := g.Admit(ctx, subject, added, policies)
+	if err != nil {
+		return nil, err
+	}
+
+	return append(exempted, more...), nil
 }
 
 // RecordExemptions emits one EventSSOExemptSignIn per tenant. Stores call it

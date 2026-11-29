@@ -62,20 +62,24 @@ func (s *LocalStore) PrepareAdmission(
 	return &Admission{gate: s.gate, subject: subject, tenants: tenants}, nil
 }
 
-// Admit evaluates the policy inside the transaction q is bound to. For each tenant it takes the tenant's
-// shared advisory lock for the rest of the transaction, then reads the flag.
-// Policy writers take the same lock exclusively, so every policy commit either
+// Admit evaluates the policy inside the transaction q is bound to, after the
+// caller took its account lock. For each tenant it takes the tenant's shared
+// advisory lock for the rest of the transaction, then reads the flag. Policy
+// writers take the same lock exclusively, so every policy commit either
 // precedes this read and is seen, or waits until this transaction (and its
 // session row) commits. A missing policy row is covered too, which row locks
 // alone could not do. Writers hold one lock and never wait for another, so no
-// lock cycle exists. Returns password.ErrSSORequired or
-// password.ErrPolicyUnavailable; the caller maps them to its denial.
+// lock cycle exists. Membership is re-read here, under the locks, and tenants
+// added since PrepareAdmission are locked and evaluated too (the host lookup
+// therefore runs inside the transaction once more; see SignInGate.Fence).
+// Returns password.ErrSSORequired or password.ErrPolicyUnavailable; the caller
+// maps them to its denial.
 func (a *Admission) Admit(ctx context.Context, q *db.Queries) error {
 	if a == nil {
 		return nil
 	}
 
-	exempted, err := a.gate.Admit(
+	exempted, err := a.gate.Fence(
 		ctx, a.subject, a.tenants, txPolicies{queries: q})
 	if err != nil {
 		return err
@@ -129,7 +133,7 @@ func admissionError(err, denied error) error {
 }
 
 // prepareReset resolves the account of a recovery challenge before the
-// transaction, so the host membership lookup happens outside any lock.
+// transaction, so the first host membership lookup happens outside any lock.
 func (s *LocalStore) prepareReset(
 	ctx context.Context,
 	digest auth.Digest,
