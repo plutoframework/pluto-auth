@@ -56,7 +56,17 @@ func (s *Service) SignIn(
 		return auth.IssuedSession{}, ErrDenied
 	}
 
-	now := s.client.clock()
+	return startSession(ctx, s.sessions, account, s.client.clock)
+}
+
+// startSession issues a session for a verified OIDC primary factor.
+func startSession(
+	ctx context.Context,
+	sessions *auth.Manager,
+	account auth.AccountState,
+	clock func() time.Time,
+) (auth.IssuedSession, error) {
+	now := clock()
 
 	ceremony, err := auth.NewCeremony(account, false, now, time.Minute)
 	if err != nil {
@@ -68,12 +78,12 @@ func (s *Service) SignIn(
 		return auth.IssuedSession{}, ErrDenied
 	}
 
-	proof, err := ceremony.Complete(s.client.clock())
+	proof, err := ceremony.Complete(clock())
 	if err != nil {
 		return auth.IssuedSession{}, ErrDenied
 	}
 
-	issued, err := s.sessions.StartAuthenticated(ctx, proof)
+	issued, err := sessions.StartAuthenticated(ctx, proof)
 	if err != nil {
 		return auth.IssuedSession{}, ErrDenied
 	}

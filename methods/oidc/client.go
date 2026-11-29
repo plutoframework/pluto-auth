@@ -32,6 +32,12 @@ type Transaction struct {
 	Nonce         string
 	Verifier      string
 	Expires       time.Time
+
+	// TenantKey and ProviderID bind a ceremony started through a tenant
+	// provider to that tenant and provider record. They are empty for the
+	// single environment-configured client, which rejects any bound value.
+	TenantKey  string
+	ProviderID string
 }
 
 // Transactions must enforce bounded capacity, expiration and atomic consumption.
@@ -61,6 +67,7 @@ type Client struct {
 	transactions Transactions
 	clock        func() time.Time
 	lifetime     time.Duration
+	binding      *tenantBinding
 }
 
 // Identity is verified protocol identity only. It grants no local account,
@@ -68,10 +75,16 @@ type Client struct {
 type Identity struct {
 	issuer  string
 	subject string
+	tenant  string
 }
 
 func (i Identity) Issuer() string  { return i.issuer }
 func (i Identity) Subject() string { return i.subject }
+
+// TenantKey is the application tenant key the sign-in was resolved under. It
+// is empty for the single environment-configured client. It grants no
+// membership: the application must still authorize tenant access.
+func (i Identity) TenantKey() string { return i.tenant }
 
 func secureURL(raw string) bool {
 	u, err := url.Parse(raw)
@@ -81,6 +94,14 @@ func secureURL(raw string) bool {
 }
 
 func New(ctx context.Context, config Config) (*Client, error) {
+	return newClient(ctx, config, nil)
+}
+
+func newClient(
+	ctx context.Context,
+	config Config,
+	binding *tenantBinding,
+) (*Client, error) {
 	if !secureURL(config.Issuer) || !secureURL(config.RedirectURL) ||
 		config.ClientID == "" || config.ClientSecret == "" ||
 		config.Transactions == nil {
@@ -135,12 +156,17 @@ func New(ctx context.Context, config Config) (*Client, error) {
 		return nil, ErrConfig
 	}
 
+	scopes := []string{protocol.ScopeOpenID}
+	if binding != nil {
+		scopes = append(scopes, "email")
+	}
+
 	return &Client{
-		issuer: config.Issuer,
+		issuer: config.Issuer, binding: binding,
 		oauth: oauth2.Config{
 			ClientID:     config.ClientID,
 			ClientSecret: config.ClientSecret, RedirectURL: config.RedirectURL,
-			Endpoint: endpoint, Scopes: []string{protocol.ScopeOpenID},
+			Endpoint: endpoint, Scopes: scopes,
 		},
 		verifier: provider.VerifierContext(ctx, &protocol.Config{
 			ClientID: config.ClientID, SupportedSigningAlgs: []string{"RS256"},
@@ -181,6 +207,10 @@ func (c *Client) Begin(
 		BrowserDigest: sha256.Sum256([]byte(browserBinding)),
 		Expires:       c.clock().Add(c.lifetime),
 	}
+	if c.binding != nil {
+		tx.TenantKey, tx.ProviderID = c.binding.tenant, c.binding.provider
+	}
+
 	if err := c.transactions.Save(ctx, tx); err != nil {
 		return "", err
 	}
@@ -207,6 +237,10 @@ func (c *Client) Complete(ctx context.Context, state, browserBinding,
 	tx, err := c.transactions.Consume(ctx, state, digest, now)
 	if err != nil {
 		return Identity{}, ErrDenied
+	}
+
+	if err = c.checkTenant(tx); err != nil {
+		return Identity{}, err
 	}
 
 	if tx.Issuer != c.issuer || tx.ClientID != c.oauth.ClientID ||
@@ -239,6 +273,10 @@ func (c *Client) Complete(ctx context.Context, state, browserBinding,
 	}
 
 	verified, err := c.verifier.Verify(ctx, raw)
+	if err != nil && c.binding != nil {
+		return Identity{}, c.classify(raw)
+	}
+
 	if err != nil || verified.Subject == "" || len(verified.Subject) > 255 ||
 		subtle.ConstantTimeCompare(
 			[]byte(verified.Nonce),
@@ -261,5 +299,11 @@ func (c *Client) Complete(ctx context.Context, state, browserBinding,
 		return Identity{}, ErrDenied
 	}
 
-	return Identity{issuer: c.issuer, subject: verified.Subject}, nil
+	if err := c.checkEmailDomain(verified); err != nil {
+		return Identity{}, err
+	}
+
+	return Identity{
+		issuer: c.issuer, subject: verified.Subject, tenant: c.tenantKey(),
+	}, nil
 }

@@ -18,6 +18,10 @@
 - 006: optionally apply `006_integration_tokens.sql` for `IntegrationStore`
   (service-caller integration tokens). It is independent of 002-005 and needs
   only the database; it stores digests, tenant IDs and principal labels.
+- 007: optionally apply `007_oidc_providers.sql` for per-tenant OIDC providers
+  (`stores/postgres/oidc` `ProviderStore`). It needs only the database. Client
+  secrets are stored only as host-key sealed ciphertext; list/read queries
+  never select them. See [OIDC](../../../docs/OIDC.md#per-tenant-providers).
 
 Migration execution/version tracking and privileges belong to the application.
 Constructors never execute DDL. Apply each migration once, in order. Existing

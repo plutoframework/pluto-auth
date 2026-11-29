@@ -11,6 +11,12 @@ Optional module: `github.com/plutoframework/pluto-auth/methods/oidc` v0.1.1.
 - `oidchttp` owns trusted-Origin begin and callback routes and Secure/HttpOnly
   cookies. It never redirects to browser/provider-supplied destinations.
 
+- Opt-in per-tenant providers: `TenantService`, `ProviderAdmin`/`ProviderResolver`,
+  sealed client secrets (`AESProtector`), `MemoryProviders` and
+  `oidchttp.NewTenant`. Ceremonies bind to tenant and provider; issuer,
+  audience and allowed email domain are enforced. See
+  [per-tenant providers](../../docs/OIDC.md#per-tenant-providers).
+
 Read the [complete server workflow](../../docs/OIDC.md) and
 [PostgreSQL adapter](../../stores/postgres/oidc/README.md). The compiling
 composition accepts real provider configuration, a host-managed encryption key
