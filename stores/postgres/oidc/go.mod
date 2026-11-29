@@ -22,3 +22,7 @@ require (
 	golang.org/x/sys v0.47.0 // indirect
 	golang.org/x/text v0.41.0 // indirect
 )
+
+replace github.com/plutoframework/pluto-auth/methods/oidc => ../../../methods/oidc
+
+replace github.com/plutoframework/pluto-auth/stores/postgres => ..

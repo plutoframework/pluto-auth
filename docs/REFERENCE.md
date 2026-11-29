@@ -35,6 +35,9 @@ Development exception: `stores/postgres` currently carries
 `replace github.com/plutoframework/pluto-auth => ../..` because its
 `IntegrationStore` uses root APIs that are not yet tagged. Swap the pin for a
 coordinated root tag before releasing `stores/postgres`.
+Likewise `stores/postgres/oidc` carries development replaces for
+`methods/oidc` and `stores/postgres` until the per-tenant provider APIs are
+tagged. Drop them and pin the released versions before releasing it.
 
 ## Account authentication and expansion
 

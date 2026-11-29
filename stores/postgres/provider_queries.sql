@@ -1,6 +1,3 @@
--- Administrative queries never select sealed_secret. Only
--- ResolveOIDCProviderSecret returns it, for sign-in-time resolution.
-
 -- name: CreateOIDCProvider :one
 INSERT INTO pluto_auth_oidc_providers
     (id, tenant_key, issuer, client_id, sealed_secret, allowed_domains,
