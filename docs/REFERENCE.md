@@ -37,9 +37,11 @@ replace, because its `IntegrationStore` uses root APIs that are not yet
 tagged. Swap the pseudo-version for a coordinated root tag before releasing
 `stores/postgres`. `stores/postgres/oidc` and `stores/postgres/totp` carry the
 same pin for their standalone module graphs.
-Development exception: `stores/postgres/oidc` additionally `stores/postgres/oidc` carries development replaces for
+Development exception: `stores/postgres/oidc` carries development replaces for
 `methods/oidc` and `stores/postgres` until the per-tenant provider APIs are
 tagged. Drop them and pin the released versions before releasing it.
+`stores/postgres/totp` likewise carries local replaces for `methods/totp` and
+`stores/postgres`.
 
 ## Account authentication and expansion
 
