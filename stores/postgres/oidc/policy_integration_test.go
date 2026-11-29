@@ -162,6 +162,42 @@ func TestPostgresTenantAdminAuditedLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	metadata := oidc.ProviderUpdate{
+		Issuer: "https://login.acme.example", ClientID: "acme-client",
+		AllowedDomains: []string{"acme.example", "acme.test"},
+	}
+
+	updated, err := admin.UpdateProvider(ctx, "admin-4", "acme", metadata)
+	if err != nil || len(updated.AllowedDomains) != 2 {
+		t.Fatalf("update %+v %v", updated, err)
+	}
+
+	// Failed or refused changes must not emit an event.
+	if _, err = admin.UpdateProvider(
+		ctx, "admin-4", "nowhere", metadata); !errors.Is(
+		err, oidc.ErrProviderNotFound) {
+		t.Fatalf("update of a missing provider: %v", err)
+	}
+
+	if _, err = admin.UpdateProvider(
+		ctx, "", "acme", metadata); err == nil {
+		t.Fatal("update without an actor succeeded")
+	}
+
+	changed := metadata
+	changed.ClientID = "acme-client-2"
+
+	if _, err = admin.UpdateProvider(
+		ctx, "admin-4", "acme", changed); !errors.Is(
+		err, oidc.ErrSecretRequired) {
+		t.Fatalf("client change without secret: %v", err)
+	}
+
+	if _, err = admin.SetSSORequired(ctx, "admin-2", "nowhere",
+		true); !errors.Is(err, oidc.ErrSSOUnavailable) {
+		t.Fatalf("require without provider: %v", err)
+	}
+
 	if _, err = admin.SetSSORequired(
 		ctx, "admin-2", "acme", true); err != nil {
 		t.Fatal(err)
@@ -208,6 +244,7 @@ func TestPostgresTenantAdminAuditedLifecycle(t *testing.T) {
 		change string
 	}{
 		{oidc.EventProviderCreated, "admin-1", "created"},
+		{oidc.EventProviderUpdated, "admin-4", "metadata"},
 		{oidc.EventSSOPolicy, "admin-2", "sso_required=true"},
 		{oidc.EventSSOPolicy, "admin-2", "sso_required=false"},
 		{oidc.EventProviderDeleted, "admin-3", "deleted"},
