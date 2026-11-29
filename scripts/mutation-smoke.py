@@ -764,6 +764,14 @@ def main():
         './stores/postgres/totp',
         'TestSSOMembershipAddedMidCommitDeniesSecondFactorSession',
     ),
+    (
+        'fence deadline never expires',
+        'methods/password/signin_gate.go',
+        'context.WithTimeout(ctx, g.timeout)\n\tdefer cancel()\n\n\texempted, err',
+        'context.WithTimeout(ctx, time.Hour)\n\tdefer cancel()\n\n\texempted, err',
+        './methods/password',
+        'TestGateBlockedDirectoryInsideFenceDeniesAndReleasesLocks',
+    ),
 ] == len(MUTATIONS) else 1)
 
 

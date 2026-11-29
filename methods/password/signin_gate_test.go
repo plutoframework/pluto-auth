@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	auth "github.com/plutoframework/pluto-auth"
 )
@@ -22,6 +24,11 @@ type gateMembership struct {
 	// failAfter makes lookups return failErr once this many lookups happened.
 	failAfter int
 	failErr   error
+
+	// block makes lookups wait on it, ignoring their context, once blockAfter
+	// lookups happened. It models a directory that hangs.
+	block      chan struct{}
+	blockAfter int
 }
 
 func (m *gateMembership) SubjectTenants(
@@ -29,9 +36,19 @@ func (m *gateMembership) SubjectTenants(
 	subject string,
 ) ([]string, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 
 	m.calls++
+	hang := m.block != nil && m.calls > m.blockAfter
+	block := m.block
+	m.mu.Unlock()
+
+	if hang {
+		<-block
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	if m.failErr != nil && m.calls > m.failAfter {
 		return nil, m.failErr
 	}
@@ -111,6 +128,16 @@ type gateFixture struct {
 func newGateFixture(t *testing.T, exempt SSOExemption) *gateFixture {
 	t.Helper()
 
+	return newTimedGateFixture(t, exempt, 0)
+}
+
+func newTimedGateFixture(
+	t *testing.T,
+	exempt SSOExemption,
+	timeout time.Duration,
+) *gateFixture {
+	t.Helper()
+
 	fixture := &gateFixture{
 		membership: &gateMembership{tenants: map[string][]string{}},
 		policies:   &gatePolicies{required: map[string]bool{}},
@@ -119,7 +146,7 @@ func newGateFixture(t *testing.T, exempt SSOExemption) *gateFixture {
 
 	gate, err := NewSignInGate(SignInGateConfig{
 		Membership: fixture.membership, Policies: fixture.policies,
-		Events: fixture.events, Exempt: exempt,
+		Events: fixture.events, Exempt: exempt, FenceTimeout: timeout,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -621,5 +648,95 @@ func TestGateResetRefusedForLateMember(t *testing.T) {
 
 	if _, err := f.signIn(); err != nil {
 		t.Fatalf("a refused reset changed the password: %v", err)
+	}
+}
+
+func TestGateBlockedDirectoryInsideFenceDeniesAndReleasesLocks(t *testing.T) {
+	f := newTimedGateFixture(t, nil, 50*time.Millisecond)
+	release := make(chan struct{})
+	f.membership.block = release
+	f.membership.blockAfter = 2
+
+	t.Cleanup(func() { close(release) })
+
+	type result struct {
+		issued auth.IssuedSession
+		err    error
+	}
+
+	first := make(chan result, 1)
+
+	go func() {
+		issued, err := f.signIn()
+		first <- result{issued, err}
+	}()
+
+	select {
+	case got := <-first:
+		if !errors.Is(got.err, ErrUnavailable) || got.issued.Token != "" {
+			t.Fatalf("blocked directory: want fail-closed, got %v", got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fence did not enforce its deadline")
+	}
+
+	if f.store.creates != 0 {
+		t.Fatal("a session row was written while the directory hung")
+	}
+
+	// The store lock was released: the next operation does not deadlock.
+	done := make(chan error, 1)
+
+	go func() {
+		f.membership.mu.Lock()
+
+		f.membership.block = nil
+		f.membership.mu.Unlock()
+
+		_, err := f.signIn()
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("sign-in after the hang: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the issuance lock was not released")
+	}
+}
+
+func TestGateBlockedExemptionPredicateDenies(t *testing.T) {
+	release := make(chan struct{})
+
+	t.Cleanup(func() { close(release) })
+
+	var calls atomic.Int32
+
+	// The first call is the early check; the second runs inside the fence.
+	f := newTimedGateFixture(t, func(context.Context, string, string) bool {
+		if calls.Add(1) > 1 {
+			<-release
+		}
+
+		return true
+	}, 50*time.Millisecond)
+	f.policies.required["acme"] = true
+	f.membership.tenants[f.subject] = []string{"acme"}
+
+	if _, err := f.signIn(); !errors.Is(err, ErrUnavailable) ||
+		f.store.creates != 0 {
+		t.Fatalf("hung predicate must deny without a session: %v", err)
+	}
+}
+
+func TestGateRejectsNegativeFenceTimeout(t *testing.T) {
+	_, err := NewSignInGate(SignInGateConfig{
+		Membership: &gateMembership{}, Policies: &gatePolicies{},
+		Events: &gateEvents{}, FenceTimeout: -time.Second,
+	})
+	if !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("negative timeout: %v", err)
 	}
 }

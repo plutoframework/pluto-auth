@@ -76,7 +76,16 @@ type SignInGateConfig struct {
 	Events     EventSink
 	Exempt     SSOExemption
 	Clock      func() time.Time
+
+	// FenceTimeout bounds the host calls (membership re-read and exemption
+	// predicate) made while an issuance transaction holds account and tenant
+	// locks. Zero selects DefaultFenceTimeout; negative is invalid. A host call
+	// that outlives it, even one that ignores its context, is a denial.
+	FenceTimeout time.Duration
 }
+
+// DefaultFenceTimeout bounds host calls made inside the issuance fence.
+const DefaultFenceTimeout = 5 * time.Second
 
 // SignInGate refuses local password authentication for members of tenants that
 // require SSO. Authentication still establishes identity only: membership and
@@ -87,6 +96,7 @@ type SignInGate struct {
 	events     EventSink
 	exempt     SSOExemption
 	clock      func() time.Time
+	timeout    time.Duration
 }
 
 // maxGateTenants bounds policy lookups per decision; more fails closed.
@@ -103,6 +113,14 @@ func NewSignInGate(config SignInGateConfig) (*SignInGate, error) {
 		return nil, ErrInvalidConfig
 	}
 
+	if config.FenceTimeout < 0 {
+		return nil, ErrInvalidConfig
+	}
+
+	if config.FenceTimeout == 0 {
+		config.FenceTimeout = DefaultFenceTimeout
+	}
+
 	if config.Clock == nil {
 		config.Clock = time.Now
 	}
@@ -113,6 +131,7 @@ func NewSignInGate(config SignInGateConfig) (*SignInGate, error) {
 		events:     config.Events,
 		exempt:     config.Exempt,
 		clock:      config.Clock,
+		timeout:    config.FenceTimeout,
 	}, nil
 }
 
@@ -122,6 +141,9 @@ func NewSignInGate(config SignInGateConfig) (*SignInGate, error) {
 // AccountStore evaluates Admit inside its own transaction instead, so a policy
 // committed after Verify still cannot produce a session.
 func (g *SignInGate) Verify(ctx context.Context, subject string) error {
+	ctx, cancel := context.WithTimeout(ctx, g.timeout)
+	defer cancel()
+
 	tenants, err := g.Memberships(ctx, subject)
 	if err != nil {
 		return err
@@ -144,7 +166,9 @@ func (g *SignInGate) Memberships(
 		return nil, ErrPolicyUnavailable
 	}
 
-	tenants, err := g.membership.SubjectTenants(ctx, subject)
+	tenants, err := bounded(ctx, func(ctx context.Context) ([]string, error) {
+		return g.membership.SubjectTenants(ctx, subject)
+	})
 	if err != nil || len(tenants) > maxGateTenants {
 		return nil, ErrPolicyUnavailable
 	}
@@ -193,7 +217,18 @@ func (g *SignInGate) Admit(
 			continue
 		}
 
-		if g.exempt == nil || !g.exempt(ctx, subject, tenant) {
+		if g.exempt == nil {
+			return nil, ErrSSORequired
+		}
+
+		allowed, err := bounded(ctx, func(ctx context.Context) (bool, error) {
+			return g.exempt(ctx, subject, tenant), nil
+		})
+		if err != nil {
+			return nil, ErrPolicyUnavailable
+		}
+
+		if !allowed {
 			return nil, ErrSSORequired
 		}
 
@@ -216,12 +251,20 @@ func (g *SignInGate) Admit(
 // password session. A re-read failure fails closed. Tenants the subject left
 // stay evaluated, which can only refuse more. It returns the tenants whose
 // exemption allowed the sign-in.
+//
+// The whole decision runs under FenceTimeout while the store holds account and
+// tenant locks. Host calls run bounded: when the deadline passes, Fence returns
+// ErrPolicyUnavailable even if the host ignores its context, so the store rolls
+// back and releases its locks. The abandoned host call may keep running.
 func (g *SignInGate) Fence(
 	ctx context.Context,
 	subject string,
 	early []string,
 	policies SSOPolicies,
 ) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, g.timeout)
+	defer cancel()
+
 	exempted, err := g.Admit(ctx, subject, early, policies)
 	if err != nil {
 		return nil, err
@@ -293,6 +336,46 @@ func FencedIssuance(session auth.Session) bool {
 		session.IssuanceDeadline.IsZero()
 
 	return !rotation
+}
+
+// bounded runs a host call so that it cannot outlive ctx. With a cancelable
+// context the call runs on its own goroutine and a deadline or cancellation
+// returns ErrPolicyUnavailable at once; a host panic is also a denial. Without
+// a Done channel the call runs inline.
+func bounded[T any](
+	ctx context.Context,
+	call func(context.Context) (T, error),
+) (T, error) {
+	var zero T
+
+	if ctx.Done() == nil {
+		return call(ctx)
+	}
+
+	type outcome struct {
+		value T
+		err   error
+	}
+
+	done := make(chan outcome, 1)
+
+	go func() {
+		defer func() {
+			if recover() != nil {
+				done <- outcome{err: ErrPolicyUnavailable}
+			}
+		}()
+
+		value, err := call(ctx)
+		done <- outcome{value: value, err: err}
+	}()
+
+	select {
+	case result := <-done:
+		return result.value, result.err
+	case <-ctx.Done():
+		return zero, ErrPolicyUnavailable
+	}
 }
 
 func validTenantKey(key string) bool {

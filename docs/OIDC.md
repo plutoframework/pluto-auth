@@ -243,6 +243,12 @@ evaluated too, and a re-read failure denies (fail closed). A membership change
 that lands after the re-read is indistinguishable from one after the commit.
 Membership and the `Exempt` predicate therefore both run inside the issuance
 transaction, so they must be fast and must not call back into the auth store.
+`SignInGateConfig.FenceTimeout` (default `DefaultFenceTimeout`, 5 seconds;
+negative is invalid) bounds both host calls, in the early check and under the
+locks. When it expires the decision is a denial (`ErrUnavailable`, no session),
+even if the host ignores its context: the call is abandoned, the transaction
+rolls back and the locks are released. A host panic is a denial too. An
+abandoned call may keep running, so the host should still honor its context.
 
 **Break-glass exemption.** `Exempt(ctx, subject, tenantKey) bool` is supplied
 by the host (so auth takes no authorization library). A subject that is
