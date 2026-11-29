@@ -740,3 +740,59 @@ func TestGateRejectsNegativeFenceTimeout(t *testing.T) {
 		t.Fatalf("negative timeout: %v", err)
 	}
 }
+
+// A failed policy or membership lookup denies recovery and reset: recovery
+// delivers nothing, reset reports the outage and changes nothing, and neither
+// path issues a session.
+func TestGateRecoveryAndResetFailClosedOnLookupError(t *testing.T) {
+	for name, set := range map[string]func(*gateFixture){
+		"policy": func(f *gateFixture) {
+			f.membership.tenants[f.subject] = []string{"acme"}
+			f.policies.err = errors.New("database down")
+		},
+		"membership": func(f *gateFixture) {
+			f.membership.err = errors.New("directory down")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newGateFixture(t, func(context.Context, string, string) bool {
+				return true
+			})
+			ctx := context.Background()
+
+			if err := f.service.RequestRecovery(
+				ctx, "alice@example.com"); err != nil {
+				t.Fatal(err)
+			}
+
+			token, before := f.sender.last().Token, len(f.sender.messages)
+
+			set(f)
+
+			if err := f.service.RequestRecovery(
+				ctx, "alice@example.com"); err != nil {
+				t.Fatalf("recovery must stay generic: %v", err)
+			}
+
+			if len(f.sender.messages) != before {
+				t.Fatal("recovery delivered while the lookup failed")
+			}
+
+			if err := f.service.ResetPassword(
+				ctx, token, []byte(newPassword)); !errors.Is(
+				err, ErrUnavailable) {
+				t.Fatalf("want fail-closed reset, got %v", err)
+			}
+
+			if f.store.creates != 0 || len(f.events.events) != 0 {
+				t.Fatal("a failed lookup issued a session or event")
+			}
+
+			f.policies.err, f.membership.err = nil, nil
+
+			if _, err := f.signIn(); err != nil {
+				t.Fatalf("a refused reset changed the password: %v", err)
+			}
+		})
+	}
+}
