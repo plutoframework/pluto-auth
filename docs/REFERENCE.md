@@ -31,13 +31,17 @@ golang.org/x/crypto; Postgres uses pgx. Tooling dependencies, generated sqlc
 sources and optional modules do not become core runtime dependencies. The
 checked-in go.work joins modules for development; published modules contain
 actual version requirements without local filesystem replacements.
-Development exception: `stores/postgres` currently carries
-`replace github.com/plutoframework/pluto-auth => ../..` because its
-`IntegrationStore` uses root APIs that are not yet tagged. Swap the pin for a
-coordinated root tag before releasing `stores/postgres`.
-Likewise `stores/postgres/oidc` carries development replaces for
+`stores/postgres` requires the root module at the pseudo-version
+`v0.4.1-0.20261129195452-f1aef3975e3a` (commit `f1aef39`), with no local
+replace, because its `IntegrationStore` uses root APIs that are not yet
+tagged. Swap the pseudo-version for a coordinated root tag before releasing
+`stores/postgres`. `stores/postgres/oidc` and `stores/postgres/totp` carry the
+same pin for their standalone module graphs.
+Development exception: `stores/postgres/oidc` carries development replaces for
 `methods/oidc` and `stores/postgres` until the per-tenant provider APIs are
 tagged. Drop them and pin the released versions before releasing it.
+`stores/postgres/totp` likewise carries local replaces for `methods/totp` and
+`stores/postgres`.
 
 ## Account authentication and expansion
 
