@@ -162,58 +162,21 @@ func (q *Queries) ListOIDCProviders(ctx context.Context, arg ListOIDCProvidersPa
 	return items, nil
 }
 
-const updateOIDCProvider = `-- name: UpdateOIDCProvider :one
-UPDATE pluto_auth_oidc_providers
-SET issuer = $1, client_id = $2,
-    allowed_domains = $3,
-    sealed_secret = COALESCE($4, sealed_secret),
-    secret_rotated_at = CASE WHEN $4::bytea IS NULL
-        THEN secret_rotated_at ELSE $5::timestamptz END,
-    version = version + 1, updated_at = $5::timestamptz
-WHERE tenant_key = $6
-    AND ($4::bytea IS NOT NULL
-        OR (issuer = $1 AND client_id = $2))
-RETURNING id, tenant_key, issuer, client_id, allowed_domains, disabled,
-    version, created_at, updated_at, secret_rotated_at
+const resolveOIDCProviderSecret = `-- name: ResolveOIDCProviderSecret :one
+SELECT id, tenant_key, issuer, client_id, sealed_secret, allowed_domains,
+    disabled, version, created_at, updated_at, secret_rotated_at
+FROM pluto_auth_oidc_providers WHERE tenant_key = $1
 `
 
-type UpdateOIDCProviderParams struct {
-	Issuer         string
-	ClientID       string
-	AllowedDomains []string
-	SealedSecret   []byte
-	NowAt          time.Time
-	TenantKey      string
-}
-
-type UpdateOIDCProviderRow struct {
-	ID              string
-	TenantKey       string
-	Issuer          string
-	ClientID        string
-	AllowedDomains  []string
-	Disabled        bool
-	Version         int64
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	SecretRotatedAt time.Time
-}
-
-func (q *Queries) UpdateOIDCProvider(ctx context.Context, arg UpdateOIDCProviderParams) (UpdateOIDCProviderRow, error) {
-	row := q.db.QueryRow(ctx, updateOIDCProvider,
-		arg.Issuer,
-		arg.ClientID,
-		arg.AllowedDomains,
-		arg.SealedSecret,
-		arg.NowAt,
-		arg.TenantKey,
-	)
-	var i UpdateOIDCProviderRow
+func (q *Queries) ResolveOIDCProviderSecret(ctx context.Context, tenantKey string) (PlutoAuthOidcProvider, error) {
+	row := q.db.QueryRow(ctx, resolveOIDCProviderSecret, tenantKey)
+	var i PlutoAuthOidcProvider
 	err := row.Scan(
 		&i.ID,
 		&i.TenantKey,
 		&i.Issuer,
 		&i.ClientID,
+		&i.SealedSecret,
 		&i.AllowedDomains,
 		&i.Disabled,
 		&i.Version,
@@ -317,21 +280,58 @@ func (q *Queries) SetOIDCProviderDisabled(ctx context.Context, arg SetOIDCProvid
 	return i, err
 }
 
-const resolveOIDCProviderSecret = `-- name: ResolveOIDCProviderSecret :one
-SELECT id, tenant_key, issuer, client_id, sealed_secret, allowed_domains,
-    disabled, version, created_at, updated_at, secret_rotated_at
-FROM pluto_auth_oidc_providers WHERE tenant_key = $1
+const updateOIDCProvider = `-- name: UpdateOIDCProvider :one
+UPDATE pluto_auth_oidc_providers
+SET issuer = $1, client_id = $2,
+    allowed_domains = $3,
+    sealed_secret = COALESCE($4, sealed_secret),
+    secret_rotated_at = CASE WHEN $4::bytea IS NULL
+        THEN secret_rotated_at ELSE $5::timestamptz END,
+    version = version + 1, updated_at = $5::timestamptz
+WHERE tenant_key = $6
+    AND ($4::bytea IS NOT NULL
+        OR (issuer = $1 AND client_id = $2))
+RETURNING id, tenant_key, issuer, client_id, allowed_domains, disabled,
+    version, created_at, updated_at, secret_rotated_at
 `
 
-func (q *Queries) ResolveOIDCProviderSecret(ctx context.Context, tenantKey string) (PlutoAuthOidcProvider, error) {
-	row := q.db.QueryRow(ctx, resolveOIDCProviderSecret, tenantKey)
-	var i PlutoAuthOidcProvider
+type UpdateOIDCProviderParams struct {
+	Issuer         string
+	ClientID       string
+	AllowedDomains []string
+	SealedSecret   []byte
+	NowAt          time.Time
+	TenantKey      string
+}
+
+type UpdateOIDCProviderRow struct {
+	ID              string
+	TenantKey       string
+	Issuer          string
+	ClientID        string
+	AllowedDomains  []string
+	Disabled        bool
+	Version         int64
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	SecretRotatedAt time.Time
+}
+
+func (q *Queries) UpdateOIDCProvider(ctx context.Context, arg UpdateOIDCProviderParams) (UpdateOIDCProviderRow, error) {
+	row := q.db.QueryRow(ctx, updateOIDCProvider,
+		arg.Issuer,
+		arg.ClientID,
+		arg.AllowedDomains,
+		arg.SealedSecret,
+		arg.NowAt,
+		arg.TenantKey,
+	)
+	var i UpdateOIDCProviderRow
 	err := row.Scan(
 		&i.ID,
 		&i.TenantKey,
 		&i.Issuer,
 		&i.ClientID,
-		&i.SealedSecret,
 		&i.AllowedDomains,
 		&i.Disabled,
 		&i.Version,
