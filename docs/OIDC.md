@@ -13,7 +13,8 @@ go get github.com/plutoframework/pluto-auth/stores/postgres/oidc@v0.1.1
 ```
 
 Apply the session schema, then migrations 002, 003 and **004_external_accounts.sql**
-from the parent PostgreSQL adapter. Existing local-password deployments upgrading
+from the parent PostgreSQL adapter. Per-tenant providers additionally need
+**007_oidc_providers.sql**. Existing local-password deployments upgrading
 the parent adapter also apply 004. It preserves existing local credentials and
 makes credential kind explicit. Constructors run no DDL.
 
@@ -72,6 +73,82 @@ OIDC evidence timestamps describe this verified OIDC transaction. They do not
 prove when the user last typed a password at the identity provider. Do not use
 that timestamp alone to promise provider credential reauthentication; configure
 and validate a provider-specific reauthentication policy for that requirement.
+
+## Per-tenant providers
+
+Opt in when each tenant brings its own identity provider. The single
+environment-configured flow above is unchanged and remains the default; nothing
+below runs unless the application constructs it.
+
+**Configuration record.** One provider per tenant key: issuer, client ID, client
+secret and allowed email domains, plus a disabled flag and version. Apply
+migration **007_oidc_providers.sql** explicitly (`postgres.OIDCProvidersSchema`);
+there is no startup migration. `oidcpostgres.NewProviders(pool, protector)`
+persists it. `oidc.NewMemoryProviders` is the in-process equivalent for tests and
+development.
+
+**Sealed secrets.** `oidc.NewAESProtector` is the same host-managed AES-256-GCM
+key ring used for TOTP seeds. Keep its keys in your secret manager, not the
+database. The client secret is sealed before it reaches storage, bound to its
+tenant key, and opened only when sign-in resolves the provider. Rotation seals a
+new value and replaces the old one; keep prior key IDs in the ring until rows
+are resealed. The `oidc.Secret` type redacts itself in formatting, JSON, text
+and `slog` output; call `Reveal` only where it is used.
+
+**Typed admin operations** (`oidc.ProviderAdmin`): `CreateProvider`,
+`UpdateProvider`, `RotateProviderSecret`, `DisableProvider`, `EnableProvider`,
+`GetProvider` and `ListProviders` (keyset pages by tenant key). Read and list
+return `oidc.Provider` metadata only; no query for them selects the sealed
+column. `UpdateProvider` requires a new secret whenever the issuer or client ID
+changes, so a stored secret is never sent to a different client or token
+endpoint. Auth establishes no administrative authority: gate these calls with
+Pluto RBAC or your own policy.
+
+**Allowed domains.** At least one lower-case ASCII domain is required; an empty
+list never means "any". Matching is exact (`example.com` does not allow
+`sub.example.com`). The ID token must carry `email` with a boolean
+`email_verified: true`. The email is used only for this check. It is not stored
+and never finds or merges an account; identity remains issuer and subject.
+
+**Tenant-key resolution.** The application supplies the tenant key to
+`TenantService.Begin` and `SignIn`. Derive it from trusted state: a verified
+host name mapped by the application, or a server-side route it authorizes. Never
+accept it from a query string, form field or free header, and never trust a
+client-supplied tenant ID or role. `oidchttp.NewTenant` takes a
+`TenantKey(*http.Request)` function for this; begin and callback must resolve to
+the same key. `TenantService` takes an application `RedirectURL(tenantKey)` for
+the exact registered callback. Auth does not choose, verify or authorize
+membership in a tenant; after sign-in the application still checks membership
+and RBAC.
+
+**Cross-tenant guarantees.** Each is enforced and tested:
+
+- The encrypted transaction records the tenant key and provider record ID.
+  State, nonce and PKCE begun for tenant A fail with `oidc.ErrTenantMismatch`
+  when completed under tenant B (or after the provider record is replaced) and
+  never reach a provider. The ceremony is consumed; a new begin is required.
+  The single-provider client likewise rejects tenant-bound ceremonies.
+- The ID token's issuer and audience must match the resolved provider, else
+  `oidc.ErrIssuerMismatch` or `oidc.ErrAudienceMismatch`.
+- An email domain outside the allowed list fails with
+  `oidc.ErrDomainNotAllowed`.
+- A disabled provider fails with `oidc.ErrProviderDisabled` at begin and again
+  at completion, including a disable during the provider exchange. Disabling
+  does not revoke existing sessions. Unknown tenants fail with
+  `oidc.ErrTenantUnavailable`.
+- The pending-login cookie name includes the tenant key.
+
+Every typed error wraps `oidc.ErrDenied`. `oidchttp` collapses all of them to
+the same generic `authentication_failed` response; log reasons server-side only.
+Clients resolve the provider through a short in-process cache keyed by provider
+ID and version, so rotation and updates apply to the next begin.
+
+**Limits.** One provider per tenant. Accounts are keyed by issuer and subject,
+so two tenants that use the same issuer and the same user share one account;
+tenant membership is separate application state. Transactions are shared
+capacity across tenants. Secret-key rewrapping, per-tenant redirect storage,
+SAML, domain verification and SCIM are not provided. Tests use fake TLS providers,
+not a live provider, and this is not an independent audit.
 
 ## Operate and test
 

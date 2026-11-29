@@ -165,6 +165,28 @@ profile, encrypted PostgreSQL browser transactions and shared fenced sessions.
 The PostgreSQL v0.5 adapter requires migration 004 after 001–003. GitHub OAuth,
 explicit linking, native MFA and account settings are still roadmap work.
 
+### Per-tenant OIDC providers (opt-in)
+
+`methods/oidc` adds `ProviderAdmin`, `ProviderResolver`, `TenantService`,
+`SecretProtector`/`AESProtector`, `MemoryProviders` and typed errors;
+`oidchttp.NewTenant` mounts the browser routes; `stores/postgres/oidc`
+`ProviderStore` persists records on migration 007
+(`postgres.OIDCProvidersSchema`). The single env-configured `Client`,
+`Service` and `oidchttp.New` are unchanged.
+
+- Record: tenant key, issuer, client ID, sealed client secret, allowed email
+  domains, disabled flag and version. Read/list/admin returns metadata only;
+  `oidc.Secret` redacts in formatting, JSON and logs.
+- Tenant key: supplied by the application from trusted state (`TenantKey`
+  function), never a client field. It selects the provider only; it grants no
+  membership or role.
+- Guarantees: ceremony bound to tenant and provider (`ErrTenantMismatch`),
+  issuer/audience match (`ErrIssuerMismatch`, `ErrAudienceMismatch`), allowed
+  verified email domain (`ErrDomainNotAllowed`), disabled blocks
+  (`ErrProviderDisabled`). All wrap `ErrDenied`; HTTP responses stay generic.
+
+See [OIDC: per-tenant providers](OIDC.md#per-tenant-providers).
+
 ## Verified identity callback (unreleased candidate)
 
 The matching product guide is updated in the

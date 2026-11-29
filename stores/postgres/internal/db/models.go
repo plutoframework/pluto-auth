@@ -71,3 +71,17 @@ type PlutoAuthSession struct {
 	ExpiresAt   time.Time
 	LastSeenAt  time.Time
 }
+
+type PlutoAuthOidcProvider struct {
+	ID              string
+	TenantKey       string
+	Issuer          string
+	ClientID        string
+	SealedSecret    []byte
+	AllowedDomains  []string
+	Disabled        bool
+	Version         int64
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	SecretRotatedAt time.Time
+}

@@ -2,6 +2,7 @@
 package oidchttp
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	auth "github.com/plutoframework/pluto-auth"
 	"github.com/plutoframework/pluto-auth/httpauth"
 	"github.com/plutoframework/pluto-auth/methods/oidc"
 )
@@ -28,16 +30,51 @@ type Config struct {
 }
 
 type Handler struct {
-	service   *oidc.Service
+	flow      flow
 	transport *httpauth.Transport
 	handler   http.Handler
-	cookie    string
+	namespace string
 	success   string
 }
 
+// flow is the sign-in backend. tenant is empty for the single environment-
+// configured service and never empty for a tenant service.
+type flow struct {
+	tenant func(*http.Request) (string, error)
+	begin  func(ctx context.Context, tenant, binding string) (string, error)
+	signIn func(ctx context.Context, tenant, state, binding,
+		code string) (auth.IssuedSession, error)
+	issuer func(ctx context.Context, tenant string) (string, error)
+}
+
 func New(service *oidc.Service, config Config) (*Handler, error) {
+	if service == nil {
+		return nil, oidc.ErrConfig
+	}
+
+	return build(service.Sessions(), config, flow{
+		tenant: func(*http.Request) (string, error) { return "", nil },
+		begin: func(ctx context.Context, _, binding string) (string, error) {
+			return service.Begin(ctx, binding)
+		},
+		signIn: func(ctx context.Context, _, state, binding,
+			code string,
+		) (auth.IssuedSession, error) {
+			return service.SignIn(ctx, state, binding, code)
+		},
+		issuer: func(context.Context, string) (string, error) {
+			return service.Issuer(), nil
+		},
+	})
+}
+
+func build(
+	sessions *auth.Manager,
+	config Config,
+	f flow,
+) (*Handler, error) {
 	u, err := url.Parse(config.SuccessPath)
-	if service == nil || config.Ingress == nil ||
+	if sessions == nil || config.Ingress == nil ||
 		config.CookieNamespace == "" ||
 		err != nil ||
 		!strings.HasPrefix(config.SuccessPath, "/") ||
@@ -54,19 +91,16 @@ func New(service *oidc.Service, config Config) (*Handler, error) {
 		return nil, oidc.ErrConfig
 	}
 
-	transport, err := httpauth.New(service.Sessions(), config.Transport)
+	transport, err := httpauth.New(sessions, config.Transport)
 	if err != nil {
 		return nil, err
 	}
 
-	digest := sha256.Sum256([]byte(config.CookieNamespace))
 	h := &Handler{
-		service:   service,
+		flow:      f,
 		transport: transport,
-		cookie: "__Host-pluto_oidc_" + hex.EncodeToString(
-			digest[:8],
-		),
-		success: config.SuccessPath,
+		namespace: config.CookieNamespace,
+		success:   config.SuccessPath,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /begin", h.begin)
@@ -84,6 +118,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	h.handler.ServeHTTP(w, r)
+}
+
+// cookieName is stable per namespace. Tenant handlers add the tenant key so a
+// pending ceremony cookie from one tenant is never presented to another.
+func (h *Handler) cookieName(tenant string) string {
+	name := h.namespace
+	if tenant != "" {
+		name += "\x00" + tenant
+	}
+
+	digest := sha256.Sum256([]byte(name))
+
+	return "__Host-pluto_oidc_" + hex.EncodeToString(digest[:8])
 }
 
 func deny(w http.ResponseWriter) {
@@ -106,7 +153,14 @@ func (h *Handler) begin(w http.ResponseWriter, r *http.Request) {
 	_, _ = rand.Read(bytes[:])
 	binding := base64.RawURLEncoding.EncodeToString(bytes[:])
 
-	location, err := h.service.Begin(r.Context(), binding)
+	tenant, err := h.flow.tenant(r)
+	if err != nil {
+		deny(w)
+
+		return
+	}
+
+	location, err := h.flow.begin(r.Context(), tenant, binding)
 	if err != nil {
 		deny(w)
 
@@ -114,7 +168,7 @@ func (h *Handler) begin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.SetCookie(w, &http.Cookie{
-		Name:     h.cookie,
+		Name:     h.cookieName(tenant),
 		Value:    binding,
 		Path:     "/",
 		Secure:   true,
@@ -142,12 +196,27 @@ func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || query.Get("error") != "" ||
-		(query.Get("iss") != "" && query.Get("iss") != h.service.Issuer()) {
+	tenant, err := h.flow.tenant(r)
+	if err != nil {
 		deny(w)
 
 		return
+	}
+
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || query.Get("error") != "" {
+		deny(w)
+
+		return
+	}
+
+	if iss := query.Get("iss"); iss != "" {
+		issuer, issuerErr := h.flow.issuer(r.Context(), tenant)
+		if issuerErr != nil || iss != issuer {
+			deny(w)
+
+			return
+		}
 	}
 
 	for _, values := range query {
@@ -163,7 +232,7 @@ func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
 	count := 0
 
 	for _, cookie := range r.Cookies() {
-		if cookie.Name == h.cookie {
+		if cookie.Name == h.cookieName(tenant) {
 			binding = cookie.Value
 			count++
 		}
@@ -175,8 +244,9 @@ func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	issued, err := h.service.SignIn(
+	issued, err := h.flow.signIn(
 		r.Context(),
+		tenant,
 		query.Get("state"),
 		binding,
 		query.Get("code"),
@@ -194,7 +264,7 @@ func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.SetCookie(w, &http.Cookie{
-		Name: h.cookie, Path: "/", Secure: true, HttpOnly: true,
+		Name: h.cookieName(tenant), Path: "/", Secure: true, HttpOnly: true,
 		SameSite: http.SameSiteLaxMode, MaxAge: -1, Expires: time.Unix(1, 0),
 	})
 	http.Redirect(w, r, h.success, http.StatusSeeOther)

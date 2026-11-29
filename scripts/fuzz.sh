@@ -27,3 +27,5 @@ go test -run '^$' -fuzz '^FuzzBoundedJSON$' \
 cd ../oidc
 go test -run '^$' -fuzz '^FuzzCallbackInput$' \
   -fuzztime=250000x -timeout=2m -parallel=2 .
+go test -run '^$' -fuzz '^FuzzNormalizeDomains$' \
+  -fuzztime=250000x -timeout=2m -parallel=2 .

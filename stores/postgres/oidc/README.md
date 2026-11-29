@@ -32,7 +32,20 @@ Explicit linking and adding credentials are separate protected workflows.
 
 This release supports sign-in/enrollment, not linking/unlinking or native MFA.
 Accounts requiring another factor fail closed. Enrollment grants no business role,
-organization or resource access. Provider email claims are neither stored nor used.
+organization or resource access. Provider email claims are neither stored nor used by the single-provider flow.
+
+## Per-tenant providers (optional)
+
+Apply parent migration 007 (`postgres.OIDCProvidersSchema`) explicitly, then
+`NewProviders(pool, protector)` returns a `ProviderStore` implementing
+`oidc.ProviderAdmin` and `oidc.ProviderResolver`. The protector
+(`oidc.NewAESProtector`) holds host-managed keys outside the database. Client
+secrets are stored only as sealed ciphertext bound to the tenant key. Read, list
+and admin queries never select that column; only sign-in resolution opens it.
+Pending transactions carry the tenant key and provider ID in their encrypted
+proof. Pass the same pending store and `NewLocal` fenced sessions as for the
+single provider. Email claims are read for the allowed-domain check only and are
+never stored. See [per-tenant providers](../../../docs/OIDC.md#per-tenant-providers).
 
 Run `PLUTO_AUTH_TEST_DATABASE_URL=... go test -race ./...` against a disposable
 PostgreSQL database. Tests create/drop isolated schemas and exercise encrypted
