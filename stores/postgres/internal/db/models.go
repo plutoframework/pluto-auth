@@ -56,6 +56,20 @@ type PlutoAuthLocalSession struct {
 	SecondFactorAt     time.Time
 }
 
+type PlutoAuthOidcProvider struct {
+	ID              string
+	TenantKey       string
+	Issuer          string
+	ClientID        string
+	SealedSecret    []byte
+	AllowedDomains  []string
+	Disabled        bool
+	Version         int64
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	SecretRotatedAt time.Time
+}
+
 type PlutoAuthOidcTransaction struct {
 	StateDigest    []byte
 	BrowserDigest  []byte
@@ -70,18 +84,4 @@ type PlutoAuthSession struct {
 	CreatedAt   time.Time
 	ExpiresAt   time.Time
 	LastSeenAt  time.Time
-}
-
-type PlutoAuthOidcProvider struct {
-	ID              string
-	TenantKey       string
-	Issuer          string
-	ClientID        string
-	SealedSecret    []byte
-	AllowedDomains  []string
-	Disabled        bool
-	Version         int64
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	SecretRotatedAt time.Time
 }
