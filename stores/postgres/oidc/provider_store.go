@@ -222,6 +222,26 @@ func (s *ProviderStore) EnableProvider(
 	return s.setDisabled(ctx, tenantKey, false)
 }
 
+func (s *ProviderStore) DeleteProvider(
+	ctx context.Context,
+	tenantKey string,
+) error {
+	if err := oidc.ValidateTenantKey(tenantKey); err != nil {
+		return err
+	}
+
+	deleted, err := s.queries.DeleteOIDCProvider(ctx, tenantKey)
+	if err != nil {
+		return err
+	}
+
+	if deleted == 0 {
+		return oidc.ErrProviderNotFound
+	}
+
+	return nil
+}
+
 func (s *ProviderStore) GetProvider(
 	ctx context.Context,
 	tenantKey string,

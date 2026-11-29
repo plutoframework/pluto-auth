@@ -47,6 +47,17 @@ proof. Pass the same pending store and `NewLocal` fenced sessions as for the
 single provider. Email claims are read for the allowed-domain check only and are
 never stored. See [per-tenant providers](../../../docs/OIDC.md#per-tenant-providers).
 
+## Per-tenant SSO-required policy (optional)
+
+Apply parent migration 008 (`postgres.TenantPoliciesSchema`) explicitly, then
+`NewPolicies(pool)` returns a `PolicyStore` implementing `oidc.PolicyAdmin`
+(set/clear/read the SSO-required flag; it also satisfies the password gate's
+`SSOPolicies` reader). A tenant with no row is "not required"; a read error must
+be treated by callers as "required". `ProviderStore.DeleteProvider` removes a
+provider and its sealed secret without touching the policy. Use
+`oidc.NewTenantAdmin` for the audited admin API. See
+[SSO-required policy](../../../docs/OIDC.md#per-tenant-sso-required-policy).
+
 Run `PLUTO_AUTH_TEST_DATABASE_URL=... go test -race ./...` against a disposable
 PostgreSQL database. Tests create/drop isolated schemas and exercise encrypted
 transactions, finite capacity, browser binding, concurrent consumption, actual

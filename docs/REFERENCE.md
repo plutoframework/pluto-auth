@@ -41,7 +41,9 @@ Development exception: `stores/postgres/oidc` carries development replaces for
 `methods/oidc` and `stores/postgres` until the per-tenant provider APIs are
 tagged. Drop them and pin the released versions before releasing it.
 `stores/postgres/totp` likewise carries local replaces for `methods/totp` and
-`stores/postgres`.
+`stores/postgres`. `stores/postgres` carries a development replace for
+`methods/password` until the SSO-required `SignInGate` is tagged (its tests use
+it); drop it and pin the released version before releasing `stores/postgres`.
 
 ## Account authentication and expansion
 
@@ -193,6 +195,18 @@ explicit linking, native MFA and account settings are still roadmap work.
   (`ErrProviderDisabled`). All wrap `ErrDenied`; HTTP responses stay generic.
 
 See [OIDC: per-tenant providers](OIDC.md#per-tenant-providers).
+
+### Per-tenant SSO-required policy (opt-in)
+
+`methods/oidc` adds `TenantPolicy`, `PolicyAdmin`/`PolicyReader`,
+`MemoryPolicies`, the audited `TenantAdmin` (explicit actor on every mutation)
+and `Event`/`EventSink`, plus `ProviderAdmin.DeleteProvider`.
+`stores/postgres/oidc` `PolicyStore` persists the flag on migration 008
+(`postgres.TenantPoliciesSchema`). `methods/password` adds `SignInGate`
+(`LifecycleConfig.SignInGate`) with a host `TenantMembership` and optional
+`SSOExemption` predicate; members of an SSO-required tenant get the generic
+password denial, no session, and no recovery/reset, and a failed lookup denies.
+See [OIDC: SSO-required policy](OIDC.md#per-tenant-sso-required-policy).
 
 ## Verified identity callback (unreleased candidate)
 

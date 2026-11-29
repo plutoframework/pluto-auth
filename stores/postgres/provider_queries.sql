@@ -53,3 +53,6 @@ RETURNING id, tenant_key, issuer, client_id, allowed_domains, disabled,
 SELECT id, tenant_key, issuer, client_id, sealed_secret, allowed_domains,
     disabled, version, created_at, updated_at, secret_rotated_at
 FROM pluto_auth_oidc_providers WHERE tenant_key = $1;
+
+-- name: DeleteOIDCProvider :execrows
+DELETE FROM pluto_auth_oidc_providers WHERE tenant_key = $1;

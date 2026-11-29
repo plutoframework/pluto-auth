@@ -85,3 +85,11 @@ type PlutoAuthSession struct {
 	ExpiresAt   time.Time
 	LastSeenAt  time.Time
 }
+
+type PlutoAuthTenantPolicy struct {
+	TenantKey   string
+	SsoRequired bool
+	Version     int64
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}

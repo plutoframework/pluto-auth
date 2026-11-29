@@ -16,6 +16,11 @@ Optional module: `github.com/plutoframework/pluto-auth/methods/oidc` v0.1.1.
   `oidchttp.NewTenant`. Ceremonies bind to tenant and provider; issuer,
   audience and allowed email domain are enforced. See
   [per-tenant providers](../../docs/OIDC.md#per-tenant-providers).
+- Opt-in per-tenant SSO-required policy: `PolicyAdmin`, `MemoryPolicies`, the
+  audited `TenantAdmin` (explicit actor, `EventSink`) and `DeleteProvider`. With
+  `methods/password` `SignInGate`, members of an SSO-required tenant lose
+  password sign-in and recovery unless a host exemption allows it. See
+  [SSO-required policy](../../docs/OIDC.md#per-tenant-sso-required-policy).
 
 Read the [complete server workflow](../../docs/OIDC.md) and
 [PostgreSQL adapter](../../stores/postgres/oidc/README.md). The compiling

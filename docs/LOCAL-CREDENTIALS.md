@@ -280,6 +280,18 @@ transactions need cooperative authorization/state checks. Replicas need a
 consistent authoritative database and clock. This is not cross-store atomicity.
 The original session-only Store ignores credential versions by design.
 
+## SSO-required gate (optional)
+
+`LifecycleConfig.SignInGate` (see [OIDC: SSO-required
+policy](OIDC.md#per-tenant-sso-required-policy)) refuses password sign-in,
+`BeginSignIn`, recovery delivery and reset for subjects the host reports as
+members of a tenant that requires SSO. Refusals reuse the generic responses:
+`ErrInvalidCredentials` for sign-in (no session, no cookie), a silent success for
+recovery and `ErrInvalidChallenge` for reset. A lookup failure denies. A host
+`SSOExemption` predicate can keep break-glass subjects on passwords; each
+exempted sign-in is recorded as an event. With no gate the lifecycle is
+unchanged.
+
 ## Delivery and retry
 
 Sender.Send receives a sensitive Notification with canonical email, purpose, raw

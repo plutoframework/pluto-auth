@@ -68,6 +68,18 @@ func (q *Queries) CreateOIDCProvider(ctx context.Context, arg CreateOIDCProvider
 	return i, err
 }
 
+const deleteOIDCProvider = `-- name: DeleteOIDCProvider :execrows
+DELETE FROM pluto_auth_oidc_providers WHERE tenant_key = $1
+`
+
+func (q *Queries) DeleteOIDCProvider(ctx context.Context, tenantKey string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOIDCProvider, tenantKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getOIDCProvider = `-- name: GetOIDCProvider :one
 SELECT id, tenant_key, issuer, client_id, allowed_domains, disabled,
     version, created_at, updated_at, secret_rotated_at
