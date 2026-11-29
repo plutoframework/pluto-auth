@@ -193,7 +193,7 @@ func TestSecretNeverAppearsInOutputOrLogs(t *testing.T) {
 		validProvider(),
 		ProviderUpdate{ClientSecret: secretValue},
 	} {
-		for _, format := range []string{"%v", "%+v", "%#v", "%s", "%x"} {
+		for _, format := range []string{"%v", "%+v", "%#v", "%s", "%x", "%d", "%q"} {
 			fmt.Fprintf(&output, format, value)
 		}
 

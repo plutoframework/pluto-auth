@@ -47,6 +47,10 @@ const redacted = "[redacted]"
 func (Secret) String() string   { return redacted }
 func (Secret) GoString() string { return redacted }
 
+// Format redacts the secret for every fmt verb, including mismatched verbs
+// such as %d that would otherwise print the raw value.
+func (Secret) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(redacted)) }
+
 func (Secret) LogValue() slog.Value         { return slog.StringValue(redacted) }
 func (Secret) MarshalText() ([]byte, error) { return []byte(redacted), nil }
 

@@ -78,7 +78,9 @@ and validate a provider-specific reauthentication policy for that requirement.
 
 Opt in when each tenant brings its own identity provider. The single
 environment-configured flow above is unchanged and remains the default; nothing
-below runs unless the application constructs it.
+below runs unless the application constructs it. The per-tenant APIs are
+unreleased: they need the next `methods/oidc` and `stores/postgres/oidc` tags,
+not v0.1.1.
 
 **Configuration record.** One provider per tenant key: issuer, client ID, client
 secret and allowed email domains, plus a disabled flag and version. Apply
