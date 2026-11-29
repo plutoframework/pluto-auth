@@ -22,6 +22,4 @@ require (
 
 replace github.com/plutoframework/pluto-auth/methods/totp => ../../../methods/totp
 
-replace github.com/plutoframework/pluto-auth => ../../..
-
 replace github.com/plutoframework/pluto-auth/stores/postgres => ..
