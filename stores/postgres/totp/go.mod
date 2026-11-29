@@ -23,3 +23,7 @@ require (
 replace github.com/plutoframework/pluto-auth/methods/totp => ../../../methods/totp
 
 replace github.com/plutoframework/pluto-auth/stores/postgres => ..
+
+// Development exception: the SSO-required sign-in gate in methods/password
+// is not tagged yet. Drop this replace and pin the released version afterwards.
+replace github.com/plutoframework/pluto-auth/methods/password => ../../../methods/password

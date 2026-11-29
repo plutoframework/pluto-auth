@@ -50,7 +50,9 @@ never stored. See [per-tenant providers](../../../docs/OIDC.md#per-tenant-provid
 ## Per-tenant SSO-required policy (optional)
 
 Apply parent migration 008 (`postgres.TenantPoliciesSchema`) explicitly, then
-`NewPolicies(pool)` returns a `PolicyStore` implementing `oidc.PolicyAdmin`
+`NewPolicies(pool)` (a pool, since writes take the tenant's exclusive advisory
+lock that the password sign-in fence reads under) returns a `PolicyStore`
+implementing `oidc.PolicyAdmin`
 (set/clear/read the SSO-required flag; it also satisfies the password gate's
 `SSOPolicies` reader). A tenant with no row is "not required"; a read error must
 be treated by callers as "required". `ProviderStore.DeleteProvider` removes a

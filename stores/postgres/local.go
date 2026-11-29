@@ -51,15 +51,27 @@ type TransactionDB interface {
 type LocalStore struct {
 	*Store
 	database TransactionDB
+	gate     *password.SignInGate
 }
 
-func NewLocal(database TransactionDB) (*LocalStore, error) {
+func NewLocal(
+	database TransactionDB,
+	options ...LocalOption,
+) (*LocalStore, error) {
 	base, err := New(database)
 	if err != nil {
 		return nil, err
 	}
 
-	return &LocalStore{Store: base, database: database}, nil
+	store := &LocalStore{Store: base, database: database}
+
+	for _, option := range options {
+		if err = option(store); err != nil {
+			return nil, err
+		}
+	}
+
+	return store, nil
 }
 
 func (s *LocalStore) transaction(ctx context.Context,
@@ -234,6 +246,11 @@ func (s *LocalStore) Verify(ctx context.Context,
 func (s *LocalStore) Reset(ctx context.Context, digest auth.Digest,
 	version int64, hash string, now time.Time,
 ) error {
+	admission, err := s.prepareReset(ctx, digest, now)
+	if err != nil {
+		return err
+	}
+
 	return s.transaction(ctx, func(q *db.Queries) error {
 		account, err := lockedChallenge(
 			ctx,
@@ -248,6 +265,16 @@ func (s *LocalStore) Reset(ctx context.Context, digest auth.Digest,
 
 		if account.Version != version {
 			return auth.ErrNotFound
+		}
+
+		if admission != nil && admission.subject != account.ID {
+			return auth.ErrNotFound
+		}
+
+		// The reset fence: a tenant that requires SSO refuses the reset in
+		// the same transaction that would change the credential.
+		if err := admission.Admit(ctx, q); err != nil {
+			return admissionError(err, auth.ErrNotFound)
 		}
 
 		if err := q.ResetAccount(ctx, db.ResetAccountParams{

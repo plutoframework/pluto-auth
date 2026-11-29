@@ -193,32 +193,58 @@ is the emergency lever). The break-glass exemption below is the recovery path.
 **Password gate.** `password.NewSignInGate` takes the host's `TenantMembership`
 (`SubjectTenants(ctx, subject)`), an `SSOPolicies` reader (`MemoryPolicies` and
 `PolicyStore` both satisfy it), an `EventSink` and an optional `Exempt`
-predicate, and is passed as `LifecycleConfig.SignInGate`. Auth owns no
-membership: the host supplies it from its own state, never from client input.
-With the gate set:
+predicate. Auth owns no membership: the host supplies it from its own state,
+never from client input. Wire the SAME gate twice:
+`LifecycleConfig.SignInGate` and the store, as
+`postgres.NewLocal(pool, postgres.WithSignInGate(gate))` (and
+`totppostgres.New(pool, postgres.WithSignInGate(gate))` when a second factor is
+used). `NewService` returns `ErrInvalidConfig` if the store does not enforce the
+very same gate (`password.GatedStore`), so a gate that only ran before issuance
+cannot be deployed by accident. With the gate set:
 
 - A subject who is a member of any SSO-required tenant is refused password
   sign-in (`SignIn` and `BeginSignIn`, so second-factor ceremonies too) with the
   existing `ErrInvalidCredentials`, which HTTP maps to the same generic 401 as a
-  wrong password. No session row or cookie is created. The gate runs only after
-  the password verified.
-- The decision is repeated after issuance; a policy committed in between
-  revokes the just-issued session and returns the same denial. A ceremony begun
-  earlier by a second-factor adapter is not rechecked when that adapter later
-  issues its session (at most the ceremony's 5 minutes).
+  wrong password. No session row or cookie is created. The early check in the
+  service runs only after the password verified and is advisory.
+- **The fence.** The store repeats the decision inside the transaction that
+  creates the session, after the account lock and before the session row is
+  written: `SignIn`, the no-second-factor path of the TOTP adapter and the
+  second-factor completion (`totppostgres` `Commit`, the same transaction that
+  consumes the one-time proof) all pass through it. A policy committed after
+  the early check or after the password step of a ceremony therefore still
+  produces the generic denial and **no session row** (a refused second-factor
+  commit rolls back entirely, so the code is not consumed). Nothing is issued
+  and then revoked. For each of the subject's tenants the fence takes a
+  transaction-scoped shared advisory lock (per schema and tenant key) and reads
+  the flag; `PolicyStore.SetSSORequired` takes the exclusive lock first. A
+  policy write therefore either commits before the read and is seen, or waits
+  for the in-flight session to commit. This also covers a tenant that has no
+  policy row yet, which a row lock could not. Writers hold one lock and never
+  wait for a second, so the locks cannot form a cycle with the account lock.
+- Session **rotation** and OIDC sign-in are not re-gated. Rotation only renews a
+  session that was admitted when issued, and a policy change never cancels an
+  established session; revoke the subject's sessions if the host needs that.
 - `RequestRecovery` for such a member returns the same generic success as an
   unknown address and delivers nothing; `ResetPassword` returns
-  `ErrInvalidChallenge` without changing the password. Neither issues a session.
+  `ErrInvalidChallenge` without changing the password, and the store repeats
+  the check in the reset transaction. Neither issues a session.
 - If membership or the policy cannot be read, the request is denied (fail
   closed): sign-in returns `ErrUnavailable`, recovery is generic and silent.
 - Tenants without the flag, and subjects outside every SSO-required tenant, are
   unchanged.
 
+The host's `TenantMembership` is called before any lock is taken. Its
+`Exempt` predicate is called inside the issuance transaction (only for a
+required tenant the subject belongs to), so it must be fast and must not call
+back into the auth store.
+
 **Break-glass exemption.** `Exempt(ctx, subject, tenantKey) bool` is supplied
 by the host (so auth takes no authorization library). A subject that is
 exempt in every SSO-required tenant they belong to keeps password sign-in and
 recovery; each allowed exemption records a `password.EventSSOExemptSignIn` event
-with the subject as `Actor` and the tenant key. With no predicate configured, no
+with the subject as `Actor` and the tenant key, after the session commits (one
+event per issued session, none for a refused or failed ceremony). With no predicate configured, no
 subject is exempt. Keep the predicate narrow, fast and audited; it must not
 panic.
 
@@ -228,8 +254,9 @@ still resolve by issuer and subject and a matching email never merges accounts.
 share a dependency; adapt both to one host sink.
 
 **Limits.** Membership is read once per decision, so a membership or policy
-change applies to the next sign-in, not retroactively to existing sessions or
-the second-factor window above. The password module cannot enforce SSO for
+change applies to the next sign-in, not retroactively to existing sessions. The
+fence is implemented for the PostgreSQL stores; a custom `AccountStore` must
+implement `password.GatedStore` with equivalent atomicity. The password module cannot enforce SSO for
 sign-in methods it does not own. Tests use in-memory fakes and a disposable
 PostgreSQL database, not a production identity provider.
 

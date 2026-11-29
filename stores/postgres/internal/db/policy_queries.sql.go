@@ -28,6 +28,28 @@ func (q *Queries) GetTenantPolicy(ctx context.Context, tenantKey string) (PlutoA
 	return i, err
 }
 
+const lockTenantPolicyExclusive = `-- name: LockTenantPolicyExclusive :exec
+SELECT pg_advisory_xact_lock(hashtextextended(
+    'pluto-auth/tenant-policy/' || current_schema() || '/' ||
+    $1::text, 0))
+`
+
+func (q *Queries) LockTenantPolicyExclusive(ctx context.Context, tenantKey string) error {
+	_, err := q.db.Exec(ctx, lockTenantPolicyExclusive, tenantKey)
+	return err
+}
+
+const lockTenantPolicyShared = `-- name: LockTenantPolicyShared :exec
+SELECT pg_advisory_xact_lock_shared(hashtextextended(
+    'pluto-auth/tenant-policy/' || current_schema() || '/' ||
+    $1::text, 0))
+`
+
+func (q *Queries) LockTenantPolicyShared(ctx context.Context, tenantKey string) error {
+	_, err := q.db.Exec(ctx, lockTenantPolicyShared, tenantKey)
+	return err
+}
+
 const setTenantSSORequired = `-- name: SetTenantSSORequired :one
 INSERT INTO pluto_auth_tenant_policies
     (tenant_key, sso_required, created_at, updated_at)

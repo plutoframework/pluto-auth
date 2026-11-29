@@ -37,6 +37,13 @@ func NewService(ctx context.Context, store AccountStore, hasher *Hasher,
 		return nil, ErrInvalidConfig
 	}
 
+	if config.SignInGate != nil {
+		gated, ok := store.(GatedStore)
+		if !ok || gated.IssuanceGate() != config.SignInGate {
+			return nil, ErrInvalidConfig
+		}
+	}
+
 	manager, err := auth.New(store, sessions)
 	if err != nil {
 		return nil, err
@@ -251,9 +258,10 @@ func (s *Service) verifyCredentials(ctx context.Context, email string,
 	}
 
 	// Only a correct password reaches the gate, so refusal discloses nothing
-	// an attacker without the password could learn.
+	// an attacker without the password could learn. This early check is
+	// advisory; the store enforces the same gate inside the issuance fence.
 	if s.gate != nil {
-		if err = s.gate.Check(ctx, account.ID); err != nil {
+		if err = s.gate.Verify(ctx, account.ID); err != nil {
 			return Account{}, gateResult(err, ErrInvalidCredentials)
 		}
 	}
@@ -327,31 +335,7 @@ func (s *Service) SignIn(
 		return auth.IssuedSession{}, ErrUnavailable
 	}
 
-	return s.recheck(ctx, issued)
-}
-
-// recheck closes the window between the gate decision and issuance: a policy
-// committed before this point revokes the just-issued session, so a tenant
-// that starts requiring SSO is never bypassed by a concurrent sign-in.
-func (s *Service) recheck(
-	ctx context.Context,
-	issued auth.IssuedSession,
-) (auth.IssuedSession, error) {
-	if s.gate == nil {
-		return issued, nil
-	}
-
-	err := s.gate.Verify(ctx, issued.Session.SubjectID)
-	if err == nil {
-		return issued, nil
-	}
-
-	if revokeErr := s.sessions.Revoke(
-		context.WithoutCancel(ctx), issued.Token); revokeErr != nil {
-		return auth.IssuedSession{}, ErrUnavailable
-	}
-
-	return auth.IssuedSession{}, gateResult(err, ErrInvalidCredentials)
+	return issued, nil
 }
 
 // gateResult maps a gate refusal to the public error. A policy refusal keeps

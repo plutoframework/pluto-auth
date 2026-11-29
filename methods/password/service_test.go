@@ -20,6 +20,31 @@ type accountMemory struct {
 	challenges map[auth.Digest]memoryChallenge
 	fail       error
 	creates    int
+	gate       *SignInGate
+}
+
+// IssuanceGate makes the fake a GatedStore. Like the real stores it admits
+// inside its account lock, reading policy through the gate's own reader.
+func (m *accountMemory) IssuanceGate() *SignInGate { return m.gate }
+
+// admit runs the gate under the caller's lock. It maps a refusal the way the
+// production stores do: SSO denial is "not found", a failed lookup an error.
+func (m *accountMemory) admit(
+	ctx context.Context,
+	subject string,
+	denied error,
+) ([]string, error) {
+	tenants, err := m.gate.Memberships(ctx, subject)
+	if err != nil {
+		return nil, err
+	}
+
+	exempted, err := m.gate.Admit(ctx, subject, tenants, m.gate.policies)
+	if errors.Is(err, ErrSSORequired) {
+		return nil, denied
+	}
+
+	return exempted, err
 }
 
 type memoryChallenge struct {
@@ -202,6 +227,12 @@ func (m *accountMemory) Reset(ctx context.Context, d auth.Digest, version int64,
 		return auth.ErrNotFound
 	}
 
+	if m.gate != nil {
+		if _, err = m.admit(ctx, a.ID, auth.ErrNotFound); err != nil {
+			return err
+		}
+	}
+
 	a.Version++
 	a.Hash = hash
 	m.accounts[a.Email] = a
@@ -246,6 +277,18 @@ func (m *accountMemory) Create(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	var exempted []string
+
+	if m.gate != nil && FencedIssuance(s) {
+		var err error
+
+		exempted, err = m.admit(ctx, s.SubjectID, auth.ErrUnauthenticated)
+		if err != nil {
+			return err
+		}
+	}
+
+	// creates counts attempts that passed the gate, so a refusal leaves it 0.
 	m.creates++
 
 	for _, a := range m.accounts {
@@ -261,7 +304,15 @@ func (m *accountMemory) Create(
 				return err
 			}
 
-			return m.SessionStore.Create(ctx, d, s)
+			if err := m.SessionStore.Create(ctx, d, s); err != nil {
+				return err
+			}
+
+			if m.gate != nil {
+				m.gate.RecordExemptions(ctx, s.SubjectID, exempted)
+			}
+
+			return nil
 		}
 	}
 

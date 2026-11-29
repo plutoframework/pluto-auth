@@ -289,7 +289,11 @@ members of a tenant that requires SSO. Refusals reuse the generic responses:
 `ErrInvalidCredentials` for sign-in (no session, no cookie), a silent success for
 recovery and `ErrInvalidChallenge` for reset. A lookup failure denies. A host
 `SSOExemption` predicate can keep break-glass subjects on passwords; each
-exempted sign-in is recorded as an event. With no gate the lifecycle is
+exempted sign-in is recorded as an event. The same gate is passed to the store
+(`postgres.NewLocal(pool, postgres.WithSignInGate(gate))`) which repeats the
+decision inside the session-creating and reset transactions, so a policy
+committed concurrently can never leave a session row. `NewService` rejects a
+store that does not enforce the same gate. With no gate the lifecycle is
 unchanged.
 
 ## Delivery and retry

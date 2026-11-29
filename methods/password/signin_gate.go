@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 	"unicode/utf8"
+
+	auth "github.com/plutoframework/pluto-auth"
 )
 
 // Errors returned by SignInGate. Service never exposes them to callers:
@@ -114,43 +116,30 @@ func NewSignInGate(config SignInGateConfig) (*SignInGate, error) {
 	}, nil
 }
 
-// Check decides whether the subject may use local password authentication. It
-// returns nil to allow, ErrSSORequired when a tenant requires SSO and the
-// subject is not exempt there, and ErrPolicyUnavailable on any lookup failure.
-// Every allowed exemption is recorded as an EventSSOExemptSignIn.
-func (g *SignInGate) Check(ctx context.Context, subject string) error {
-	exempted, err := g.evaluate(ctx, subject)
+// Verify is the early, advisory decision: it reads membership and policy
+// through the gate's own SSOPolicies and records nothing. Service uses it to
+// refuse before issuing and for recovery. It is NOT the issuance fence: an
+// AccountStore evaluates Admit inside its own transaction instead, so a policy
+// committed after Verify still cannot produce a session.
+func (g *SignInGate) Verify(ctx context.Context, subject string) error {
+	tenants, err := g.Memberships(ctx, subject)
 	if err != nil {
 		return err
 	}
 
-	for _, tenant := range exempted {
-		g.events.Record(ctx, Event{
-			Type: EventSSOExemptSignIn, Time: g.clock().UTC(),
-			Actor: subject, Tenant: tenant,
-		})
-	}
-
-	return nil
-}
-
-// Verify is Check without recording events. Recovery and the post-issuance
-// recheck use it so an exemption is recorded once, at sign-in.
-func (g *SignInGate) Verify(ctx context.Context, subject string) error {
-	_, err := g.evaluate(ctx, subject)
+	_, err = g.Admit(ctx, subject, tenants, g.policies)
 
 	return err
 }
 
-func (g *SignInGate) evaluate(
+// Memberships asks the host for the subject's tenant keys and validates them.
+// Stores call it BEFORE taking account locks so a slow host never holds one.
+// An error, an invalid key or too many tenants fails closed.
+func (g *SignInGate) Memberships(
 	ctx context.Context,
 	subject string,
 ) ([]string, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, ErrPolicyUnavailable
-	}
-
-	if subject == "" {
+	if ctx.Err() != nil || subject == "" {
 		return nil, ErrPolicyUnavailable
 	}
 
@@ -159,23 +148,42 @@ func (g *SignInGate) evaluate(
 		return nil, ErrPolicyUnavailable
 	}
 
-	var (
-		exempted []string
-		seen     = make(map[string]struct{}, len(tenants))
-	)
+	unique := make([]string, 0, len(tenants))
+	seen := make(map[string]struct{}, len(tenants))
 
 	for _, tenant := range tenants {
 		if !validTenantKey(tenant) {
 			return nil, ErrPolicyUnavailable
 		}
 
-		if _, duplicate := seen[tenant]; duplicate {
-			continue
+		if _, duplicate := seen[tenant]; !duplicate {
+			seen[tenant] = struct{}{}
+			unique = append(unique, tenant)
 		}
+	}
 
-		seen[tenant] = struct{}{}
+	return unique, nil
+}
 
-		required, err := g.policies.SSORequired(ctx, tenant)
+// Admit decides using the supplied policy reader, which a store passes bound to
+// its issuance transaction so the read is serialized with policy writes and with
+// session creation. It returns the tenants for which an exemption allowed the
+// sign-in; the store records them with RecordExemptions only after commit.
+// A nil return with no tenants means no SSO-required membership applied.
+func (g *SignInGate) Admit(
+	ctx context.Context,
+	subject string,
+	tenants []string,
+	policies SSOPolicies,
+) ([]string, error) {
+	if ctx.Err() != nil || subject == "" || policies == nil {
+		return nil, ErrPolicyUnavailable
+	}
+
+	var exempted []string
+
+	for _, tenant := range tenants {
+		required, err := policies.SSORequired(ctx, tenant)
 		if err != nil {
 			return nil, ErrPolicyUnavailable
 		}
@@ -196,6 +204,48 @@ func (g *SignInGate) evaluate(
 	}
 
 	return exempted, nil
+}
+
+// RecordExemptions emits one EventSSOExemptSignIn per tenant. Stores call it
+// after the session transaction commits, so an event always matches a session.
+func (g *SignInGate) RecordExemptions(
+	ctx context.Context,
+	subject string,
+	tenants []string,
+) {
+	for _, tenant := range tenants {
+		g.events.Record(ctx, Event{
+			Type: EventSSOExemptSignIn, Time: g.clock().UTC(),
+			Actor: subject, Tenant: tenant,
+		})
+	}
+}
+
+// GatedStore is implemented by an AccountStore that evaluates the SignInGate
+// inside its session-issuance fence (the transaction or lock that also guards
+// credential version and account state). NewService requires it, with the very
+// same gate, whenever LifecycleConfig.SignInGate is set: a gate that only ran
+// before issuance would leave a window for a concurrent policy change.
+type GatedStore interface {
+	AccountStore
+
+	// IssuanceGate returns the gate the store enforces, or nil.
+	IssuanceGate() *SignInGate
+}
+
+// FencedIssuance reports whether a session create must pass the gate. OIDC is
+// the SSO path itself; rotation (evidence present, no issuance deadline) only
+// renews a session that was admitted when it was issued, and revocation or
+// policy change never cancels an in-flight session.
+func FencedIssuance(session auth.Session) bool {
+	if session.Authentication.Primary == auth.MethodOIDC {
+		return false
+	}
+
+	rotation := !session.Authentication.IsZero() &&
+		session.IssuanceDeadline.IsZero()
+
+	return !rotation
 }
 
 func validTenantKey(key string) bool {

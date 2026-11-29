@@ -29,6 +29,9 @@ type gatePolicies struct {
 
 	// flipAfter makes every tenant required once this many lookups happened.
 	flipAfter int
+
+	// failAfter makes lookups return err once this many lookups happened.
+	failAfter int
 }
 
 func (p *gatePolicies) SSORequired(
@@ -39,7 +42,7 @@ func (p *gatePolicies) SSORequired(
 	defer p.mu.Unlock()
 
 	p.calls++
-	if p.err != nil {
+	if p.err != nil && p.calls > p.failAfter {
 		return false, p.err
 	}
 
@@ -60,17 +63,6 @@ func (e *gateEvents) Record(_ context.Context, event Event) {
 	defer e.mu.Unlock()
 
 	e.events = append(e.events, event)
-}
-
-type deleteCounter struct {
-	auth.SessionStore
-	deletes int
-}
-
-func (d *deleteCounter) Delete(ctx context.Context, digest auth.Digest) error {
-	d.deletes++
-
-	return d.SessionStore.Delete(ctx, digest)
 }
 
 type gateFixture struct {
@@ -101,6 +93,7 @@ func newGateFixture(t *testing.T, exempt SSOExemption) *gateFixture {
 	}
 
 	store := newAccountMemory(t)
+	store.gate = gate
 	sender := &recordingSender{}
 
 	config := DefaultLifecycleConfig()
@@ -389,14 +382,13 @@ func TestGateExemptMemberMayRecover(t *testing.T) {
 	}
 }
 
-func TestGateRevokesSessionWhenPolicyChangesDuringIssuance(t *testing.T) {
+func TestGatePolicyChangeDuringIssuanceCreatesNoSession(t *testing.T) {
 	f := newGateFixture(t, nil)
-	counter := &deleteCounter{SessionStore: f.store.SessionStore}
-	f.store.SessionStore = counter
 	f.membership.tenants[f.subject] = []string{"acme"}
 
-	// The first lookup (the gate) sees no flag; the recheck after issuance
-	// sees it.
+	// The service's early check (first lookup) sees no flag; the lookup inside
+	// the store's issuance fence sees it. No row may be written, and the
+	// caller sees the generic denial.
 	f.policies.flipAfter = 1
 
 	issued, err := f.signIn()
@@ -404,8 +396,110 @@ func TestGateRevokesSessionWhenPolicyChangesDuringIssuance(t *testing.T) {
 		t.Fatalf("raced sign-in: %v", err)
 	}
 
-	if f.store.creates != 1 || counter.deletes != 1 {
-		t.Fatalf("creates=%d deletes=%d: session not revoked",
-			f.store.creates, counter.deletes)
+	if f.store.creates != 0 {
+		t.Fatal("a session row was written for a refused sign-in")
+	}
+
+	if f.policies.calls != 2 {
+		t.Fatalf(
+			"policy reads: %d, want early check plus fence",
+			f.policies.calls,
+		)
+	}
+}
+
+func TestGatePolicyFailureInsideFenceDenies(t *testing.T) {
+	f := newGateFixture(t, nil)
+	f.membership.tenants[f.subject] = []string{"acme"}
+
+	// Early check passes; the fenced read fails.
+	f.policies.failAfter = 1
+	f.policies.err = errors.New("database down")
+
+	if _, err := f.signIn(); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("want fail-closed, got %v", err)
+	}
+
+	if f.store.creates != 0 {
+		t.Fatal("a session row was written while the lookup failed")
+	}
+}
+
+func TestGateResetRefusedInsideFence(t *testing.T) {
+	f := newGateFixture(t, nil)
+	ctx := context.Background()
+
+	if err := f.service.RequestRecovery(ctx, "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+
+	token := f.sender.last().Token
+	f.membership.tenants[f.subject] = []string{"acme"}
+
+	// The early check (first lookup) passes; the store's fenced check refuses.
+	f.policies.flipAfter = 1
+
+	if err := f.service.ResetPassword(
+		ctx, token, []byte(newPassword)); !errors.Is(
+		err, ErrInvalidChallenge) {
+		t.Fatalf("raced reset: %v", err)
+	}
+
+	f.policies.flipAfter = 0
+
+	if _, err := f.signIn(); err != nil {
+		t.Fatalf("a refused reset changed the password: %v", err)
+	}
+}
+
+func TestGateRotationIsNotRegated(t *testing.T) {
+	f := newGateFixture(t, nil)
+
+	issued, err := f.signIn()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A policy committed later does not cancel the established session.
+	f.membership.tenants[f.subject] = []string{"acme"}
+	f.policies.required["acme"] = true
+
+	rotated, err := f.service.Sessions().Rotate(
+		context.Background(), issued.Token)
+	if err != nil || rotated.Token == "" {
+		t.Fatalf("rotation of an admitted session: %v", err)
+	}
+}
+
+func TestServiceRequiresFencedStoreForGate(t *testing.T) {
+	gate, err := NewSignInGate(SignInGateConfig{
+		Membership: &gateMembership{}, Policies: &gatePolicies{},
+		Events: &gateEvents{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	config := DefaultLifecycleConfig()
+	config.SignInGate = gate
+
+	// The store enforces no gate at all, or a different one.
+	for _, other := range []*SignInGate{nil, {}} {
+		store := newAccountMemory(t)
+		store.gate = other
+
+		if _, err = NewService(context.Background(), store, testHasher(t),
+			&testLimiter{}, &recordingSender{}, auth.DefaultConfig(),
+			config); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("unfenced store accepted: %v", err)
+		}
+	}
+
+	// A store that cannot enforce the gate is refused outright.
+	if _, err = NewService(context.Background(),
+		struct{ AccountStore }{newAccountMemory(t)}, testHasher(t),
+		&testLimiter{}, &recordingSender{}, auth.DefaultConfig(),
+		config); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("store without a gate accepted: %v", err)
 	}
 }

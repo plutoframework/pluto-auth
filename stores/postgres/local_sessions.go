@@ -5,13 +5,27 @@ import (
 	"time"
 
 	auth "github.com/plutoframework/pluto-auth"
+	"github.com/plutoframework/pluto-auth/methods/password"
 	"github.com/plutoframework/pluto-auth/stores/postgres/internal/db"
 )
 
 func (s *LocalStore) Create(ctx context.Context, digest auth.Digest,
 	session auth.Session,
 ) error {
-	return s.transaction(ctx, func(q *db.Queries) error {
+
+	// The host membership lookup runs before any lock is taken.
+	var admission *Admission
+
+	if password.FencedIssuance(session) {
+		var err error
+
+		if admission, err = s.PrepareAdmission(
+			ctx, session.SubjectID); err != nil {
+			return err
+		}
+	}
+
+	err := s.transaction(ctx, func(q *db.Queries) error {
 		row, err := q.LockAccountID(ctx, session.SubjectID)
 		if err != nil {
 			if storeError(err) == auth.ErrNotFound {
@@ -31,6 +45,13 @@ func (s *LocalStore) Create(ctx context.Context, digest auth.Digest,
 			(!row.LocalCredentials && session.Authentication.Primary != auth.MethodOIDC) ||
 			state.Accepts(session) != nil {
 			return auth.ErrUnauthenticated
+		}
+
+		// The sign-in fence: the SSO-required policy is read under the tenant
+		// lock inside this transaction, after the account lock and before the
+		// session row exists. A refused subject never gets a row.
+		if err := admission.Admit(ctx, q); err != nil {
+			return admissionError(err, auth.ErrUnauthenticated)
 		}
 
 		if err := q.CreateSession(ctx, db.CreateSessionParams{
@@ -63,6 +84,13 @@ func (s *LocalStore) Create(ctx context.Context, digest auth.Digest,
 
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+
+	admission.Committed(ctx)
+
+	return nil
 }
 
 func (s *LocalStore) Use(ctx context.Context, digest auth.Digest,

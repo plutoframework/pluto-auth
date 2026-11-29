@@ -19,18 +19,23 @@ import (
 // key, so clearing a policy never touches a provider. No DDL runs at
 // construction.
 type PolicyStore struct {
-	queries *db.Queries
-	clock   func() time.Time
+	database postgres.TransactionDB
+	queries  *db.Queries
+	clock    func() time.Time
 }
 
 var _ oidc.PolicyAdmin = (*PolicyStore)(nil)
 
-func NewPolicies(database postgres.DBTX) (*PolicyStore, error) {
+// NewPolicies needs a pool (postgres.TransactionDB): a write takes the
+// tenant's exclusive advisory lock that sign-in issuance reads under.
+func NewPolicies(database postgres.TransactionDB) (*PolicyStore, error) {
 	if database == nil {
 		return nil, oidc.ErrConfig
 	}
 
-	return &PolicyStore{queries: db.New(database), clock: time.Now}, nil
+	return &PolicyStore{
+		database: database, queries: db.New(database), clock: time.Now,
+	}, nil
 }
 
 func policyFrom(row db.PlutoAuthTenantPolicy) oidc.TenantPolicy {
@@ -43,6 +48,10 @@ func policyFrom(row db.PlutoAuthTenantPolicy) oidc.TenantPolicy {
 }
 
 // SetSSORequired upserts the flag atomically; every call bumps the version.
+// It first takes the tenant's exclusive advisory lock, which the password
+// sign-in fence holds shared while it reads the flag and creates the session:
+// a session is either created before this commit or sees the new value. The
+// lock also covers a tenant with no row yet.
 func (s *PolicyStore) SetSSORequired(
 	ctx context.Context,
 	tenantKey string,
@@ -52,12 +61,36 @@ func (s *PolicyStore) SetSSORequired(
 		return oidc.TenantPolicy{}, err
 	}
 
-	row, err := s.queries.SetTenantSSORequired(
+	tx, err := s.database.BeginTx(
+		ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return oidc.TenantPolicy{}, err
+	}
+
+	defer func() {
+		rollback, cancel := context.WithTimeout(
+			context.Background(), 5*time.Second)
+		defer cancel()
+
+		_ = tx.Rollback(rollback)
+	}()
+
+	queries := db.New(tx)
+
+	if err = queries.LockTenantPolicyExclusive(ctx, tenantKey); err != nil {
+		return oidc.TenantPolicy{}, err
+	}
+
+	row, err := queries.SetTenantSSORequired(
 		ctx, db.SetTenantSSORequiredParams{
 			TenantKey: tenantKey, SsoRequired: required,
 			NowAt: s.clock().UTC().Truncate(time.Microsecond),
 		})
 	if err != nil {
+		return oidc.TenantPolicy{}, err
+	}
+
+	if err = tx.Commit(ctx); err != nil {
 		return oidc.TenantPolicy{}, err
 	}
 

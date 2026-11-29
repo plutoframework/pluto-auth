@@ -2,6 +2,16 @@
 SELECT tenant_key, sso_required, version, created_at, updated_at
 FROM pluto_auth_tenant_policies WHERE tenant_key = $1;
 
+-- name: LockTenantPolicyShared :exec
+SELECT pg_advisory_xact_lock_shared(hashtextextended(
+    'pluto-auth/tenant-policy/' || current_schema() || '/' ||
+    sqlc.arg(tenant_key)::text, 0));
+
+-- name: LockTenantPolicyExclusive :exec
+SELECT pg_advisory_xact_lock(hashtextextended(
+    'pluto-auth/tenant-policy/' || current_schema() || '/' ||
+    sqlc.arg(tenant_key)::text, 0));
+
 -- name: SetTenantSSORequired :one
 INSERT INTO pluto_auth_tenant_policies
     (tenant_key, sso_required, created_at, updated_at)

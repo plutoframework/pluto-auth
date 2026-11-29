@@ -25,6 +25,11 @@ import (
 type tablePolicies struct {
 	pool *pgxpool.Pool
 	fail bool
+
+	// stale makes the service's early, advisory check read "not required"
+	// whatever the table says, simulating a policy committed after that check.
+	// Only the store's in-transaction read then decides.
+	stale bool
 }
 
 func (p *tablePolicies) SSORequired(
@@ -33,6 +38,10 @@ func (p *tablePolicies) SSORequired(
 ) (bool, error) {
 	if p.fail {
 		return false, errors.New("policy store unavailable")
+	}
+
+	if p.stale {
+		return false, nil
 	}
 
 	var required bool
@@ -44,13 +53,25 @@ func (p *tablePolicies) SSORequired(
 	return required, err
 }
 
-type staticMembership map[string][]string
+type staticMembership struct {
+	tenants map[string][]string
 
-func (m staticMembership) SubjectTenants(
+	// failAfter makes lookups fail once this many have happened (0: never).
+	failAfter int
+	calls     int
+}
+
+func (m *staticMembership) SubjectTenants(
 	_ context.Context,
 	subject string,
 ) ([]string, error) {
-	return m[subject], nil
+	m.calls++
+
+	if m.failAfter > 0 && m.calls > m.failAfter {
+		return nil, errors.New("directory unavailable")
+	}
+
+	return m.tenants[subject], nil
 }
 
 type recordedEvents struct {
@@ -77,7 +98,7 @@ type policyRig struct {
 	sender   *localSender
 	pool     *pgxpool.Pool
 	policies *tablePolicies
-	member   staticMembership
+	member   *staticMembership
 	events   *recordedEvents
 	subject  string
 }
@@ -91,11 +112,6 @@ func newPolicyRig(t *testing.T, exempt password.SSOExemption) *policyRig {
 	if _, err := pool.Exec(ctx, postgres.LocalSchema+"\n"+
 		postgres.AuthenticationSchema+"\n"+postgres.ExternalSchema+"\n"+
 		postgres.TenantPoliciesSchema); err != nil {
-		t.Fatal(err)
-	}
-
-	store, err := postgres.NewLocal(pool)
-	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -114,7 +130,10 @@ func newPolicyRig(t *testing.T, exempt password.SSOExemption) *policyRig {
 
 	rig := &policyRig{
 		sender: &localSender{pool: pool, t: t}, pool: pool,
-		policies: &tablePolicies{pool: pool}, member: staticMembership{},
+		policies: &tablePolicies{pool: pool},
+		member: &staticMembership{
+			tenants: map[string][]string{},
+		},
 		events: &recordedEvents{},
 	}
 
@@ -122,6 +141,12 @@ func newPolicyRig(t *testing.T, exempt password.SSOExemption) *policyRig {
 		Membership: rig.member, Policies: rig.policies,
 		Events: rig.events, Exempt: exempt,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The store enforces the same gate inside its transactions.
+	store, err := postgres.NewLocal(pool, postgres.WithSignInGate(gate))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +226,7 @@ func TestPostgresSSORequiredBlocksPasswordSignIn(t *testing.T) {
 	rig := newPolicyRig(t, nil)
 	ctx := context.Background()
 
-	rig.member[rig.subject] = []string{"acme"}
+	rig.member.tenants[rig.subject] = []string{"acme"}
 
 	// Tenant without the flag: unchanged behavior.
 	issued, err := rig.service.SignIn(
@@ -230,7 +255,7 @@ func TestPostgresSSORequiredBlocksPasswordSignIn(t *testing.T) {
 	}
 
 	// Subjects outside any SSO-required tenant keep password sign-in.
-	rig.member[rig.subject] = []string{"globex"}
+	rig.member.tenants[rig.subject] = []string{"globex"}
 
 	if _, err = rig.service.SignIn(ctx, "alice@example.com",
 		[]byte(enrollmentPassword)); err != nil {
@@ -238,7 +263,7 @@ func TestPostgresSSORequiredBlocksPasswordSignIn(t *testing.T) {
 	}
 
 	// Clearing the flag restores sign-in.
-	rig.member[rig.subject] = []string{"acme"}
+	rig.member.tenants[rig.subject] = []string{"acme"}
 	rig.setRequired(t, "acme", false)
 
 	if _, err = rig.service.SignIn(ctx, "alice@example.com",
@@ -251,7 +276,7 @@ func TestPostgresPolicyLookupFailureFailsClosed(t *testing.T) {
 	rig := newPolicyRig(t, func(context.Context, string, string) bool {
 		return true
 	})
-	rig.member[rig.subject] = []string{"acme"}
+	rig.member.tenants[rig.subject] = []string{"acme"}
 	rig.policies.fail = true
 
 	before := rig.sessions(t)
@@ -269,7 +294,7 @@ func TestPostgresPolicyLookupFailureFailsClosed(t *testing.T) {
 
 func TestPostgresExemptSubjectSignsInAndIsRecorded(t *testing.T) {
 	rig := newPolicyRig(t, nil)
-	rig.member[rig.subject] = []string{"acme"}
+	rig.member.tenants[rig.subject] = []string{"acme"}
 	rig.setRequired(t, "acme", true)
 
 	// Without a predicate nobody is exempt.
@@ -282,7 +307,7 @@ func TestPostgresExemptSubjectSignsInAndIsRecorded(t *testing.T) {
 	) bool {
 		return tenant == "acme" && subject != ""
 	})
-	exempt.member[exempt.subject] = []string{"acme"}
+	exempt.member.tenants[exempt.subject] = []string{"acme"}
 	exempt.setRequired(t, "acme", true)
 
 	if _, err := exempt.service.SignIn(context.Background(),
@@ -317,7 +342,7 @@ func TestPostgresSSORequiredBlocksRecoveryAndReset(t *testing.T) {
 
 	early := rig.sender.last()
 
-	rig.member[rig.subject] = []string{"acme"}
+	rig.member.tenants[rig.subject] = []string{"acme"}
 	rig.setRequired(t, "acme", true)
 
 	sent := len(rig.sender.messages)
@@ -352,7 +377,7 @@ func TestPostgresSSORequiredBlocksRecoveryAndReset(t *testing.T) {
 
 func TestPostgresSSORequiredHTTPDeniesGenerically(t *testing.T) {
 	rig := newPolicyRig(t, nil)
-	rig.member[rig.subject] = []string{"acme"}
+	rig.member.tenants[rig.subject] = []string{"acme"}
 	rig.setRequired(t, "acme", true)
 
 	handler, err := passwordhttp.New(rig.service, passwordhttp.Config{
@@ -388,4 +413,174 @@ func TestPostgresSSORequiredHTTPDeniesGenerically(t *testing.T) {
 	if len(denied.Result().Cookies()) != 0 || rig.sessions(t) != 0 {
 		t.Fatal("cookie or session issued to an SSO-required member")
 	}
+}
+
+func TestPostgresPolicyCommittedAfterEarlyCheckCreatesNoSession(t *testing.T) {
+	rig := newPolicyRig(t, nil)
+	ctx := context.Background()
+
+	rig.member.tenants[rig.subject] = []string{"acme"}
+	rig.setRequired(t, "acme", true)
+
+	// The service's early check is stale, so only the read inside the
+	// session transaction can refuse. No row, no cookie, generic denial.
+	rig.policies.stale = true
+
+	before := rig.sessions(t)
+
+	issued, err := rig.service.SignIn(
+		ctx, "alice@example.com", []byte(enrollmentPassword))
+	if !errors.Is(err, password.ErrInvalidCredentials) || issued.Token != "" {
+		t.Fatalf("fence did not refuse: %v", err)
+	}
+
+	if rig.sessions(t) != before {
+		t.Fatal("a session row was created and revoked instead of refused")
+	}
+
+	rig.setRequired(t, "acme", false)
+
+	if _, err = rig.service.SignIn(ctx, "alice@example.com",
+		[]byte(enrollmentPassword)); err != nil {
+		t.Fatalf("cleared policy still refused: %v", err)
+	}
+}
+
+func TestPostgresFenceFailsClosedWhenMembershipFails(t *testing.T) {
+	rig := newPolicyRig(t, func(context.Context, string, string) bool {
+		return true
+	})
+	rig.member.tenants[rig.subject] = []string{"acme"}
+
+	// The early check (one lookup) passes; the fence's lookup fails.
+	rig.member.failAfter = rig.member.calls + 1
+
+	before := rig.sessions(t)
+
+	if _, err := rig.service.SignIn(context.Background(),
+		"alice@example.com", []byte(enrollmentPassword)); !errors.Is(
+		err, password.ErrUnavailable) {
+		t.Fatalf("fence lookup failure did not deny: %v", err)
+	}
+
+	if rig.sessions(t) != before || rig.events.count() != 0 {
+		t.Fatal("a failed fence lookup created a session or event")
+	}
+}
+
+func TestPostgresResetRefusedInsideFence(t *testing.T) {
+	rig := newPolicyRig(t, nil)
+	ctx := context.Background()
+
+	if err := rig.service.RequestRecovery(
+		ctx, "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+
+	token := rig.sender.last().Token
+
+	rig.member.tenants[rig.subject] = []string{"acme"}
+	rig.setRequired(t, "acme", true)
+
+	rig.policies.stale = true
+
+	if err := rig.service.ResetPassword(ctx, token,
+		[]byte(replacementPassword)); !errors.Is(
+		err, password.ErrInvalidChallenge) {
+		t.Fatalf("raced reset: %v", err)
+	}
+
+	rig.setRequired(t, "acme", false)
+
+	if _, err := rig.service.SignIn(ctx, "alice@example.com",
+		[]byte(enrollmentPassword)); err != nil {
+		t.Fatalf("password changed by a refused reset: %v", err)
+	}
+}
+
+func TestPostgresExemptionEventMatchesCommittedSession(t *testing.T) {
+	rig := newPolicyRig(t, func(context.Context, string, string) bool {
+		return true
+	})
+	ctx := context.Background()
+
+	rig.member.tenants[rig.subject] = []string{"acme"}
+	rig.setRequired(t, "acme", true)
+
+	issued, err := rig.service.SignIn(
+		ctx, "alice@example.com", []byte(enrollmentPassword))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// One event per issued session: the early check records nothing.
+	if rig.events.count() != 1 || rig.sessions(t) != 1 {
+		t.Fatalf("events=%d sessions=%d", rig.events.count(), rig.sessions(t))
+	}
+
+	// Rotation renews an admitted session without a second event.
+	if _, err = rig.service.Sessions().Rotate(ctx, issued.Token); err != nil {
+		t.Fatal(err)
+	}
+
+	if rig.events.count() != 1 {
+		t.Fatal("rotation recorded another exemption")
+	}
+}
+
+func TestPostgresServiceRequiresMatchingStoreGate(t *testing.T) {
+	rig := newPolicyRig(t, nil)
+
+	gate, err := password.NewSignInGate(password.SignInGateConfig{
+		Membership: rig.member, Policies: rig.policies, Events: rig.events,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, options := range map[string][]postgres.LocalOption{
+		"no gate":        nil,
+		"different gate": {postgres.WithSignInGate(gateOther(t, rig))},
+	} {
+		store, err := postgres.NewLocal(rig.pool, options...)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		config := password.DefaultLifecycleConfig()
+		config.SignInGate = gate
+
+		hasher, err := password.NewHasher(password.Config{
+			MemoryKiB: 19 * 1024, Iterations: 2, Parallelism: 1,
+			MaxConcurrent: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		limiter, err := password.NewWindowLimiter(
+			10, 10, time.Minute, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err = password.NewService(context.Background(), store, hasher,
+			limiter, rig.sender, auth.DefaultConfig(),
+			config); !errors.Is(err, password.ErrInvalidConfig) {
+			t.Fatalf("%s accepted: %v", name, err)
+		}
+	}
+}
+
+func gateOther(t *testing.T, rig *policyRig) *password.SignInGate {
+	t.Helper()
+
+	gate, err := password.NewSignInGate(password.SignInGateConfig{
+		Membership: rig.member, Policies: rig.policies, Events: rig.events,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return gate
 }
