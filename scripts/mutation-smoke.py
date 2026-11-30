@@ -510,10 +510,10 @@ MUTATIONS = [
     (
         'SSO-required password sign-in allowed',
         'methods/password/signin_gate.go',
-        'if g.exempt == nil || !g.exempt(ctx, subject, tenant) {',
-        'if false && (g.exempt == nil || !g.exempt(ctx, subject, tenant)) {',
+        'if !allowed {',
+        'if false && !allowed {',
         './methods/password',
-        'TestGateRefusesSSORequiredMember',
+        'TestGateExemptionRecordsEvent',
     ),
     (
         'sign-in policy lookup fails open',
@@ -526,8 +526,8 @@ MUTATIONS = [
     (
         'missing exemption predicate exempts everyone',
         'methods/password/signin_gate.go',
-        'if g.exempt == nil || !g.exempt(ctx, subject, tenant) {',
-        'if g.exempt != nil && !g.exempt(ctx, subject, tenant) {',
+        'if g.exempt == nil {\n\t\t\treturn nil, ErrSSORequired',
+        'if g.exempt == nil {\n\t\t\tcontinue',
         './methods/password',
         'TestGateWithoutPredicateExemptsNobody',
     ),
@@ -635,6 +635,62 @@ MUTATIONS = [
         './stores/postgres/oidc',
         'TestPolicyStoreSetClearAndRead',
     ),
+    (
+        'fence skips the membership re-read',
+        'methods/password/signin_gate.go',
+        'current, err := g.Memberships(ctx, subject)',
+        'current, err := early, error(nil)',
+        './methods/password',
+        'TestGateMembershipAddedBeforeCommitCreatesNoSession',
+    ),
+    (
+        'fence skips the membership re-read (reset)',
+        'methods/password/signin_gate.go',
+        'current, err := g.Memberships(ctx, subject)',
+        'current, err := early, error(nil)',
+        './methods/password',
+        'TestGateResetRefusedForLateMember',
+    ),
+    (
+        'fence ignores tenants added by the re-read',
+        'methods/password/signin_gate.go',
+        'more, err := g.Admit(ctx, subject, added, policies)',
+        'more, err := g.Admit(ctx, subject, added[:0], policies)',
+        './methods/password',
+        'TestGateMembershipAddedBeforeCommitCreatesNoSession',
+    ),
+    (
+        'store fence skips the membership re-read',
+        'methods/password/signin_gate.go',
+        'current, err := g.Memberships(ctx, subject)',
+        'current, err := early, error(nil)',
+        './stores/postgres',
+        'TestPostgresMembershipAddedAfterEarlyReadCreatesNoSession',
+    ),
+    (
+        'store reset fence skips the membership re-read',
+        'methods/password/signin_gate.go',
+        'current, err := g.Memberships(ctx, subject)',
+        'current, err := early, error(nil)',
+        './stores/postgres',
+        'TestPostgresMembershipAddedAfterEarlyReadDeniesReset',
+    ),
+    (
+        'second-factor fence skips the membership re-read',
+        'methods/password/signin_gate.go',
+        'current, err := g.Memberships(ctx, subject)',
+        'current, err := early, error(nil)',
+        './stores/postgres/totp',
+        'TestSSOMembershipAddedMidCommitDeniesSecondFactorSession',
+    ),
+    (
+        'fence deadline never expires',
+        'methods/password/signin_gate.go',
+        'context.WithTimeout(ctx, g.timeout)\n\tdefer cancel()\n\n\texempted, err',
+        'context.WithTimeout(ctx, time.Hour)\n\tdefer cancel()\n\n\texempted, err',
+        './methods/password',
+        'TestGateBlockedDirectoryInsideFenceDeniesAndReleasesLocks',
+    ),
 ]
 
 
@@ -716,63 +772,7 @@ def main():
                 print(output, flush=True)
 
     print(counts)
-    raise SystemExit(0 if counts["killed"    (
-        'fence skips the membership re-read',
-        'methods/password/signin_gate.go',
-        'current, err := g.Memberships(ctx, subject)',
-        'current, err := early, error(nil)',
-        './methods/password',
-        'TestGateMembershipAddedBeforeCommitCreatesNoSession',
-    ),
-    (
-        'fence skips the membership re-read (reset)',
-        'methods/password/signin_gate.go',
-        'current, err := g.Memberships(ctx, subject)',
-        'current, err := early, error(nil)',
-        './methods/password',
-        'TestGateResetRefusedForLateMember',
-    ),
-    (
-        'fence ignores tenants added by the re-read',
-        'methods/password/signin_gate.go',
-        'more, err := g.Admit(ctx, subject, added, policies)',
-        'more, err := g.Admit(ctx, subject, added[:0], policies)',
-        './methods/password',
-        'TestGateMembershipAddedBeforeCommitCreatesNoSession',
-    ),
-    (
-        'store fence skips the membership re-read',
-        'methods/password/signin_gate.go',
-        'current, err := g.Memberships(ctx, subject)',
-        'current, err := early, error(nil)',
-        './stores/postgres',
-        'TestPostgresMembershipAddedAfterEarlyReadCreatesNoSession',
-    ),
-    (
-        'store reset fence skips the membership re-read',
-        'methods/password/signin_gate.go',
-        'current, err := g.Memberships(ctx, subject)',
-        'current, err := early, error(nil)',
-        './stores/postgres',
-        'TestPostgresMembershipAddedAfterEarlyReadDeniesReset',
-    ),
-    (
-        'second-factor fence skips the membership re-read',
-        'methods/password/signin_gate.go',
-        'current, err := g.Memberships(ctx, subject)',
-        'current, err := early, error(nil)',
-        './stores/postgres/totp',
-        'TestSSOMembershipAddedMidCommitDeniesSecondFactorSession',
-    ),
-    (
-        'fence deadline never expires',
-        'methods/password/signin_gate.go',
-        'context.WithTimeout(ctx, g.timeout)\n\tdefer cancel()\n\n\texempted, err',
-        'context.WithTimeout(ctx, time.Hour)\n\tdefer cancel()\n\n\texempted, err',
-        './methods/password',
-        'TestGateBlockedDirectoryInsideFenceDeniesAndReleasesLocks',
-    ),
-] == len(MUTATIONS) else 1)
+    raise SystemExit(0 if counts["killed"] == len(MUTATIONS) else 1)
 
 
 if __name__ == "__main__":
