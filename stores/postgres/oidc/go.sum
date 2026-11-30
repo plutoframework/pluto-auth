@@ -15,6 +15,12 @@ github.com/jackc/puddle/v2 v2.2.2 h1:PR8nw+E/1w0GLuRFSmiioY6UooMp6KJv0/61nB7icHo
 github.com/jackc/puddle/v2 v2.2.2/go.mod h1:vriiEXHvEE654aYKXXjOvZM39qJ0q+azkZFrfEOc3H4=
 github.com/plutoframework/pluto-auth v0.4.1-0.20261130201650-25e4329cdfda h1:HpZwAy+tYR6+m/fFT/WzOCUfPTnZHt8skpc+zWkmRJo=
 github.com/plutoframework/pluto-auth v0.4.1-0.20261130201650-25e4329cdfda/go.mod h1:HQZU04XbBCfkfALpO4twiunihATxfNdH7jIrzpBAyDA=
+github.com/plutoframework/pluto-auth/methods/oidc v0.1.2-0.20261130201650-25e4329cdfda h1:g9WGxgqA5OlCr6k/ewV1bicfr2Xawls5HK+J7H7Tpuo=
+github.com/plutoframework/pluto-auth/methods/oidc v0.1.2-0.20261130201650-25e4329cdfda/go.mod h1:IFHcmb9Q2FgrbJEUhg4B4WGKiWKR5aDq1XyoQU75qTw=
+github.com/plutoframework/pluto-auth/methods/password v0.4.1-0.20261130201650-25e4329cdfda h1:f8SESrALmX/v3OkvqzGDpT/Bfs+7X8mOeH+hV1w8EjU=
+github.com/plutoframework/pluto-auth/methods/password v0.4.1-0.20261130201650-25e4329cdfda/go.mod h1:eqRcl5kkKiLlAS17EjvpevZRIlJwcb8H4/UTIjuRyZo=
+github.com/plutoframework/pluto-auth/stores/postgres v0.5.1-0.20261130201650-25e4329cdfda h1:g2y/kdQphGjt0ZO6lYg15E1e41ywM5k5Xgk/JSai1ro=
+github.com/plutoframework/pluto-auth/stores/postgres v0.5.1-0.20261130201650-25e4329cdfda/go.mod h1:iufzoM8VTE6ZglQR8Hf62rv+38pbt7fbvEZjPDIzgFU=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=

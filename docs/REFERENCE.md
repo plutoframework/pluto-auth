@@ -37,14 +37,15 @@ replace, because its `IntegrationStore` uses root APIs that are not yet
 tagged. Swap the pseudo-version for a coordinated root tag before releasing
 `stores/postgres`. `stores/postgres/oidc` and `stores/postgres/totp` carry the
 same pin for their standalone module graphs.
-Development exception: `stores/postgres/oidc` carries development replaces for
-`methods/oidc` and `stores/postgres` until the per-tenant provider APIs are
-tagged. Drop them and pin the released versions before releasing it.
-`stores/postgres/totp` likewise carries local replaces for `methods/totp` and
-`stores/postgres`. `stores/postgres`, `stores/postgres/oidc` and
-`stores/postgres/totp` carry a development replace for `methods/password` until
-the SSO-required `SignInGate` is tagged (the stores enforce it); drop it and pin
-the released version before releasing them.
+The stores carry no local replaces. `stores/postgres`, `stores/postgres/oidc`
+and `stores/postgres/totp` require `methods/password` (which holds the
+SSO-required `SignInGate`) at the pseudo-version
+`v0.4.1-0.20261130201650-25e4329cdfda`. `stores/postgres/oidc` also pins
+`methods/oidc` at `v0.1.2-0.20261130201650-25e4329cdfda` and
+`stores/postgres` at `v0.5.1-0.20261130201650-25e4329cdfda`.
+`stores/postgres/totp` pins `methods/totp` at
+`v0.0.0-20261130201650-25e4329cdfda` and `stores/postgres` likewise. Swap
+these pseudo-versions for coordinated tags before releasing the stores.
 
 ## Account authentication and expansion
 

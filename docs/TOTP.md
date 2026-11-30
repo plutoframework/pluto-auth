@@ -18,8 +18,9 @@ Implementation entrypoints in this repository:
 - [Compiling constructor](../stores/postgres/totp/examples/local/local.go):
   real password/factor integration with explicit host dependencies.
 
-The modules remain unreleased and use local development replacements. Coordinated
-module tags must replace those pins before publication. CLI/frontend scaffolding
+The modules remain unreleased and the stores pin sibling modules at
+pseudo-versions. Coordinated module tags must replace those pins before
+publication. CLI/frontend scaffolding
 lives outside this repository and is not implemented by this library change.
 This is not an independently audited identity provider or a production-readiness
 claim. Never issue local-account sessions through the session-only adapter.
