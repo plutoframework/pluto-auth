@@ -101,10 +101,35 @@ type harness struct {
 func setup(t *testing.T) *harness {
 	t.Helper()
 
+	return setupGated(t, nil)
+}
+
+// setupGated builds the harness with the SSO-required gate the factory makes
+// from the harness pool. A nil factory means no gate, the default behavior.
+func setupGated(
+	t *testing.T,
+	newGate func(*pgxpool.Pool) *password.SignInGate,
+) *harness {
+	t.Helper()
+
 	ctx := context.Background()
 	pool := database(t)
 
-	store, err := New(pool)
+	var (
+		gate    *password.SignInGate
+		options []postgres.LocalOption
+	)
+
+	if newGate != nil {
+		if _, err := pool.Exec(ctx, postgres.TenantPoliciesSchema); err != nil {
+			t.Fatal(err)
+		}
+
+		gate = newGate(pool)
+		options = append(options, postgres.WithSignInGate(gate))
+	}
+
+	store, err := New(pool, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,6 +161,9 @@ func setup(t *testing.T) *harness {
 
 	sender := &sender{}
 
+	lifecycle := password.DefaultLifecycleConfig()
+	lifecycle.SignInGate = gate
+
 	primary, err := password.NewService(
 		ctx,
 		store,
@@ -143,7 +171,7 @@ func setup(t *testing.T) *harness {
 		limiter,
 		sender,
 		auth.DefaultConfig(),
-		password.DefaultLifecycleConfig(),
+		lifecycle,
 	)
 	if err != nil {
 		t.Fatal(err)

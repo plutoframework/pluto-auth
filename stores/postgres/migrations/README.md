@@ -22,6 +22,10 @@
   (`stores/postgres/oidc` `ProviderStore`). It needs only the database. Client
   secrets are stored only as host-key sealed ciphertext; list/read queries
   never select them. See [OIDC](../../../docs/OIDC.md#per-tenant-providers).
+- 008: optionally apply `008_tenant_policies.sql` for the per-tenant sign-in
+  policy (`stores/postgres/oidc` `PolicyStore`: the SSO-required flag). It needs
+  only the database and has no foreign keys; a tenant without a row is "not
+  required". See [OIDC](../../../docs/OIDC.md#per-tenant-sso-required-policy).
 
 Migration execution/version tracking and privileges belong to the application.
 Constructors never execute DDL. Apply each migration once, in order. Existing

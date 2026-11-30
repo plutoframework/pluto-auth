@@ -152,6 +152,125 @@ capacity across tenants. Secret-key rewrapping, per-tenant redirect storage,
 SAML, domain verification and SCIM are not provided. Tests use fake TLS providers,
 not a live provider, and this is not an independent audit.
 
+## Per-tenant SSO-required policy
+
+Opt in when a tenant must sign in through its provider instead of passwords.
+The policy is unreleased and needs the next `methods/oidc`, `methods/password`
+and `stores/postgres/oidc` tags. Nothing changes unless the application
+constructs it; without a gate, password behavior is exactly as before.
+
+**Policy record.** `oidc.TenantPolicy` holds `SSORequired` and a version for a
+tenant key. It lives next to the provider record (same tenant key) as a separate
+record: `oidc.NewMemoryPolicies` in process, or `oidcpostgres.NewPolicies(pool)`
+on **migration 008_tenant_policies.sql** (`postgres.TenantPoliciesSchema`), which
+is explicit, additive and has no foreign keys. A tenant with no record is "not
+required". `PolicyAdmin.SetSSORequired(ctx, tenant, true|false)` sets or clears
+it; `GetPolicy` reads it. Changing the policy does not revoke sessions.
+
+**Audited admin API.** `oidc.NewTenantAdmin` wraps a `ProviderAdmin` and a
+`PolicyAdmin` and requires an `EventSink`. Every mutation takes the acting
+subject explicitly (`CreateProvider(ctx, actor, ...)`, `UpdateProvider`,
+`RotateProviderSecret`, `DisableProvider`, `EnableProvider`, `DeleteProvider`,
+`SetSSORequired`) and, after the change commits, records an `oidc.Event` with
+`Actor`, `Tenant` (the tenant key), `Resource` (provider record ID) and
+`Change`: `oidc.EventProviderCreated`, `EventProviderUpdated` (`metadata`,
+`secret_rotated`, `disabled`, `enabled`), `EventProviderDeleted` and
+`EventSSOPolicy` (`sso_required=true|false`). Events never carry secrets. A
+failed or invalid operation (including an empty actor) records nothing. The
+application must authenticate and authorize the actor first (for example with
+Pluto RBAC); this package grants no administrative authority. `Record` cannot
+fail a committed change, so durable audit needs the host's own outbox.
+`ProviderAdmin.DeleteProvider` is new on the interface and implemented by both
+stores.
+
+**Lockout guards.** `SetSSORequired(true)` fails with `ErrSSOUnavailable`
+unless the tenant has an enabled provider, and `DeleteProvider` fails with
+`ErrSSORequiredActive` while SSO is required (or if the policy cannot be read).
+These are two-step checks, not atomic against another administrator acting at
+the same moment, and disabling a provider while SSO is required is allowed (it
+is the emergency lever). The break-glass exemption below is the recovery path.
+
+**Password gate.** `password.NewSignInGate` takes the host's `TenantMembership`
+(`SubjectTenants(ctx, subject)`), an `SSOPolicies` reader (`MemoryPolicies` and
+`PolicyStore` both satisfy it), an `EventSink` and an optional `Exempt`
+predicate. Auth owns no membership: the host supplies it from its own state,
+never from client input. Wire the SAME gate twice:
+`LifecycleConfig.SignInGate` and the store, as
+`postgres.NewLocal(pool, postgres.WithSignInGate(gate))` (and
+`totppostgres.New(pool, postgres.WithSignInGate(gate))` when a second factor is
+used). `NewService` returns `ErrInvalidConfig` if the store does not enforce the
+very same gate (`password.GatedStore`), so a gate that only ran before issuance
+cannot be deployed by accident. With the gate set:
+
+- A subject who is a member of any SSO-required tenant is refused password
+  sign-in (`SignIn` and `BeginSignIn`, so second-factor ceremonies too) with the
+  existing `ErrInvalidCredentials`, which HTTP maps to the same generic 401 as a
+  wrong password. No session row or cookie is created. The early check in the
+  service runs only after the password verified and is advisory.
+- **The fence.** The store repeats the decision inside the transaction that
+  creates the session, after the account lock and before the session row is
+  written: `SignIn`, the no-second-factor path of the TOTP adapter and the
+  second-factor completion (`totppostgres` `Commit`, the same transaction that
+  consumes the one-time proof) all pass through it. A policy committed after
+  the early check or after the password step of a ceremony therefore still
+  produces the generic denial and **no session row** (a refused second-factor
+  commit rolls back entirely, so the code is not consumed). Nothing is issued
+  and then revoked. For each of the subject's tenants the fence takes a
+  transaction-scoped shared advisory lock (per schema and tenant key) and reads
+  the flag; `PolicyStore.SetSSORequired` takes the exclusive lock first. A
+  policy write therefore either commits before the read and is seen, or waits
+  for the in-flight session to commit. This also covers a tenant that has no
+  policy row yet, which a row lock could not. Writers hold one lock and never
+  wait for a second, so the locks cannot form a cycle with the account lock.
+- Session **rotation** and OIDC sign-in are not re-gated. Rotation only renews a
+  session that was admitted when issued, and a policy change never cancels an
+  established session; revoke the subject's sessions if the host needs that.
+- `RequestRecovery` for such a member returns the same generic success as an
+  unknown address and delivers nothing; `ResetPassword` returns
+  `ErrInvalidChallenge` without changing the password, and the store repeats
+  the check in the reset transaction. Neither issues a session.
+- If membership or the policy cannot be read, the request is denied (fail
+  closed): sign-in returns `ErrUnavailable`, recovery is generic and silent.
+- Tenants without the flag, and subjects outside every SSO-required tenant, are
+  unchanged.
+
+The host's `TenantMembership` is called twice per decision: once before any lock
+is taken (a slow directory then never delays an account lock), and again inside
+the issuance transaction, after the account and tenant locks are held. The
+re-read closes the window in which a subject is added to an SSO-required tenant
+between the early read and the commit: any tenant that appeared is locked and
+evaluated too, and a re-read failure denies (fail closed). A membership change
+that lands after the re-read is indistinguishable from one after the commit.
+Membership and the `Exempt` predicate therefore both run inside the issuance
+transaction, so they must be fast and must not call back into the auth store.
+`SignInGateConfig.FenceTimeout` (default `DefaultFenceTimeout`, 5 seconds;
+negative is invalid) bounds both host calls, in the early check and under the
+locks. When it expires the decision is a denial (`ErrUnavailable`, no session),
+even if the host ignores its context: the call is abandoned, the transaction
+rolls back and the locks are released. A host panic is a denial too. An
+abandoned call may keep running, so the host should still honor its context.
+
+**Break-glass exemption.** `Exempt(ctx, subject, tenantKey) bool` is supplied
+by the host (so auth takes no authorization library). A subject that is
+exempt in every SSO-required tenant they belong to keeps password sign-in and
+recovery; each allowed exemption records a `password.EventSSOExemptSignIn` event
+with the subject as `Actor` and the tenant key, after the session commits (one
+event per issued session, none for a refused or failed ceremony). With no predicate configured, no
+subject is exempt. Keep the predicate narrow, fast and audited; it must not
+panic.
+
+**OIDC sign-in is unchanged.** The policy never affects `TenantService`; accounts
+still resolve by issuer and subject and a matching email never merges accounts.
+`oidc.Event` and `password.Event` are separate types because the modules do not
+share a dependency; adapt both to one host sink.
+
+**Limits.** Membership is read under the locks at decision time, so a
+membership or policy change applies to the next sign-in, not retroactively to existing sessions. The
+fence is implemented for the PostgreSQL stores; a custom `AccountStore` must
+implement `password.GatedStore` with equivalent atomicity. The password module cannot enforce SSO for
+sign-in methods it does not own. Tests use in-memory fakes and a disposable
+PostgreSQL database, not a production identity provider.
+
 ## Operate and test
 
 - Bound begin/callback requests by trusted client identity and concurrency.

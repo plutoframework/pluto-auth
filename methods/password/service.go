@@ -22,6 +22,7 @@ type Service struct {
 	sender              Sender
 	config              LifecycleConfig
 	dummy               string
+	gate                *SignInGate
 	authenticationClock func() time.Time
 }
 
@@ -34,6 +35,13 @@ func NewService(ctx context.Context, store AccountStore, hasher *Hasher,
 		config.VerificationTTL > 48*time.Hour || config.RecoveryTTL <= 0 ||
 		config.RecoveryTTL > time.Hour {
 		return nil, ErrInvalidConfig
+	}
+
+	if config.SignInGate != nil {
+		gated, ok := store.(GatedStore)
+		if !ok || gated.IssuanceGate() != config.SignInGate {
+			return nil, ErrInvalidConfig
+		}
 	}
 
 	manager, err := auth.New(store, sessions)
@@ -54,6 +62,7 @@ func NewService(ctx context.Context, store AccountStore, hasher *Hasher,
 		sender:              sender,
 		config:              config,
 		dummy:               dummy,
+		gate:                config.SignInGate,
 		authenticationClock: sessions.Clock,
 	}, nil
 }
@@ -120,6 +129,19 @@ func (s *Service) request(
 		return err
 	}
 
+	if purpose == RecoverPassword && s.gate != nil {
+		allowed, gateErr := s.recoveryAllowed(ctx, email)
+		if gateErr != nil {
+			return gateErr
+		}
+
+		// Denied members receive the same generic response as an unknown
+		// address, and no challenge is replaced or delivered.
+		if !allowed {
+			return nil
+		}
+	}
+
 	token, challenge, err := newChallenge(purpose, s.config)
 	if err != nil {
 		return ErrUnavailable
@@ -183,6 +205,12 @@ func (s *Service) ResetPassword(
 		return challengeError(err)
 	}
 
+	if s.gate != nil {
+		if err = s.gate.Verify(ctx, account.ID); err != nil {
+			return gateResult(err, ErrInvalidChallenge)
+		}
+	}
+
 	// Preserve each stored cost dimension; reset must not downgrade a stronger
 	// stored hash just because the service's defaults have changed.
 	hash, err := s.hasher.HashAtLeast(ctx, value, account.Hash)
@@ -227,6 +255,15 @@ func (s *Service) verifyCredentials(ctx context.Context, email string,
 
 	if !valid || lookupErr != nil || !account.Verified || account.Disabled {
 		return Account{}, ErrInvalidCredentials
+	}
+
+	// Only a correct password reaches the gate, so refusal discloses nothing
+	// an attacker without the password could learn. This early check is
+	// advisory; the store enforces the same gate inside the issuance fence.
+	if s.gate != nil {
+		if err = s.gate.Verify(ctx, account.ID); err != nil {
+			return Account{}, gateResult(err, ErrInvalidCredentials)
+		}
 	}
 
 	return account, nil
@@ -299,6 +336,36 @@ func (s *Service) SignIn(
 	}
 
 	return issued, nil
+}
+
+// gateResult maps a gate refusal to the public error. A policy refusal keeps
+// the existing generic denial; a failed lookup is a denial that reports
+// ErrUnavailable so operators can see the outage. Nothing here names a tenant.
+func gateResult(err, denied error) error {
+	if errors.Is(err, ErrSSORequired) {
+		return denied
+	}
+
+	return ErrUnavailable
+}
+
+// recoveryAllowed reports whether a recovery request may proceed. An unknown
+// address is allowed through to the unchanged generic path. A policy lookup
+// failure also yields the generic response (no oracle) without delivery.
+func (s *Service) recoveryAllowed(
+	ctx context.Context,
+	email string,
+) (bool, error) {
+	account, err := s.store.LookupAccount(ctx, email)
+	if errors.Is(err, auth.ErrNotFound) {
+		return true, nil
+	}
+
+	if err != nil {
+		return false, ErrUnavailable
+	}
+
+	return s.gate.Verify(ctx, account.ID) == nil, nil
 }
 
 // Disable is for trusted application code after its own authorization check.

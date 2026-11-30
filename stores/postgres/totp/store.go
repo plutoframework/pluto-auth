@@ -19,8 +19,14 @@ type Store struct {
 	database postgres.TransactionDB
 }
 
-func New(database postgres.TransactionDB) (*Store, error) {
-	local, err := postgres.NewLocal(database)
+// New accepts the same options as postgres.NewLocal. Pass
+// postgres.WithSignInGate to enforce the SSO-required policy when a second
+// factor completes a password sign-in.
+func New(
+	database postgres.TransactionDB,
+	options ...postgres.LocalOption,
+) (*Store, error) {
+	local, err := postgres.NewLocal(database, options...)
 	if err != nil {
 		return nil, err
 	}

@@ -6,13 +6,46 @@ import (
 	"time"
 
 	auth "github.com/plutoframework/pluto-auth"
+	"github.com/plutoframework/pluto-auth/methods/password"
 	"github.com/plutoframework/pluto-auth/methods/totp"
+	"github.com/plutoframework/pluto-auth/stores/postgres"
 	"github.com/plutoframework/pluto-auth/stores/postgres/internal/db"
 
 	"github.com/jackc/pgx/v5"
 )
 
 func (s *Store) Commit(ctx context.Context, c totp.Commit) error {
+
+	// A sign-in completion creates a session, so a password-primary one passes
+	// the SSO-required gate. Membership is read before any lock is taken
+	// and re-read under the tenant locks by Admit.
+	var admission *postgres.Admission
+
+	if c.Pending.Action == totp.SignIn &&
+		password.FencedIssuance(c.Session) {
+		var err error
+
+		if admission, err = s.PrepareAdmission(
+			ctx, c.Pending.Account.SubjectID); err != nil {
+			return err
+		}
+	}
+
+	err := s.commit(ctx, c, admission)
+	if err != nil {
+		return err
+	}
+
+	admission.Committed(ctx)
+
+	return nil
+}
+
+func (s *Store) commit(
+	ctx context.Context,
+	c totp.Commit,
+	admission *postgres.Admission,
+) error {
 	return s.transaction(ctx, func(tx pgx.Tx, q *db.Queries) error {
 		row, err := q.LockAccountID(ctx, c.Pending.Account.SubjectID)
 		if err != nil {
@@ -89,6 +122,12 @@ func (s *Store) Commit(ctx context.Context, c totp.Commit) error {
 		if p.Action == totp.SignIn {
 			if !row.SecondFactorRequired {
 				return totp.ErrDenied
+			}
+
+			// The gate runs under the account lock, in the transaction that
+			// consumes the second-factor proof and writes the session row.
+			if err := admission.Admit(ctx, q); err != nil {
+				return denySSO(err)
 			}
 
 			if err := insertSession(ctx, q, state(row), p, c); err != nil {
@@ -190,6 +229,16 @@ func (s *Store) Commit(ctx context.Context, c totp.Commit) error {
 
 		return err
 	})
+}
+
+// denySSO maps an SSO refusal to the adapter's generic denial; a failed policy
+// lookup stays an error so it fails closed without masquerading as a bad code.
+func denySSO(err error) error {
+	if errors.Is(err, password.ErrSSORequired) {
+		return totp.ErrDenied
+	}
+
+	return err
 }
 
 func currentStep(step int64, now time.Time) bool {

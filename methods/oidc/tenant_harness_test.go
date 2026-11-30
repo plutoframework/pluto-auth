@@ -370,3 +370,20 @@ func (r *tenantRig) begin(t *testing.T, tenant string, p *idp) string {
 
 	return tx.State
 }
+
+// lookalikeBook resolves strictly by issuer and subject, as production stores
+// do, and records what it was asked to resolve.
+type lookalikeBook struct{ resolved []string }
+
+func (l *lookalikeBook) ResolveIdentity(
+	_ context.Context,
+	identity Identity,
+	_ bool,
+) (auth.AccountState, error) {
+	l.resolved = append(l.resolved, identity.Issuer()+"|"+identity.Subject())
+
+	return auth.AccountState{
+		SubjectID: "external:" + identity.Issuer() + "|" + identity.Subject(),
+		Version:   1,
+	}, nil
+}

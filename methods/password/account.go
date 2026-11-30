@@ -111,6 +111,13 @@ type LifecycleConfig struct {
 	Clock           func() time.Time
 	Policy          PasswordPolicy
 
+	// SignInGate is optional. When set, members of tenants that require SSO
+	// cannot sign in with a password or recover/reset one unless the host
+	// exemption predicate allows it. nil keeps pure local-password behavior.
+	// The store must implement GatedStore with this same gate so the check
+	// also runs inside its issuance and reset fence.
+	SignInGate *SignInGate
+
 	// OnDeliveryError receives a redacted sentinel, never the sender's error,
 	// token, recipient or account ID. It must be concurrency safe.
 	OnDeliveryError func(context.Context, error)

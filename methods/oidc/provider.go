@@ -111,6 +111,11 @@ type ProviderAdmin interface {
 	EnableProvider(context.Context, string) (Provider, error)
 	GetProvider(context.Context, string) (Provider, error)
 
+	// DeleteProvider removes the tenant's provider and its sealed secret. It
+	// returns ErrProviderNotFound for an unknown key. It does not revoke
+	// sessions and does not touch the tenant's sign-in policy.
+	DeleteProvider(context.Context, string) error
+
 	// ListProviders pages by tenant key: pass the last returned key as after.
 	ListProviders(ctx context.Context, after string, limit int) ([]Provider,
 		error)

@@ -222,6 +222,22 @@ func (m *MemoryProviders) GetProvider(
 	return record.clone(), nil
 }
 
+func (m *MemoryProviders) DeleteProvider(
+	_ context.Context,
+	tenantKey string,
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.records[tenantKey] == nil {
+		return ErrProviderNotFound
+	}
+
+	delete(m.records, tenantKey)
+
+	return nil
+}
+
 func (m *MemoryProviders) ListProviders(
 	_ context.Context,
 	after string,
