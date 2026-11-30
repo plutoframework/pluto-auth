@@ -5,7 +5,7 @@ go 1.25.5
 require (
 	github.com/go-jose/go-jose/v4 v4.1.4
 	github.com/jackc/pgx/v5 v5.11.0
-	github.com/plutoframework/pluto-auth v0.4.1-0.20261129195452-f1aef3975e3a
+	github.com/plutoframework/pluto-auth v0.4.1-0.20261130201650-25e4329cdfda
 	github.com/plutoframework/pluto-auth/methods/oidc v0.1.1
 	github.com/plutoframework/pluto-auth/methods/password v0.4.0
 	github.com/plutoframework/pluto-auth/stores/postgres v0.5.0

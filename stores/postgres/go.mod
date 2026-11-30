@@ -4,7 +4,7 @@ go 1.25.5
 
 require (
 	github.com/jackc/pgx/v5 v5.11.0
-	github.com/plutoframework/pluto-auth v0.4.1-0.20261129195452-f1aef3975e3a
+	github.com/plutoframework/pluto-auth v0.4.1-0.20261130201650-25e4329cdfda
 	github.com/plutoframework/pluto-auth/methods/password v0.4.0
 )
 

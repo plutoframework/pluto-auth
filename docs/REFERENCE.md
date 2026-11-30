@@ -32,7 +32,7 @@ sources and optional modules do not become core runtime dependencies. The
 checked-in go.work joins modules for development; published modules contain
 actual version requirements without local filesystem replacements.
 `stores/postgres` requires the root module at the pseudo-version
-`v0.4.1-0.20261129195452-f1aef3975e3a` (commit `f1aef39`), with no local
+`v0.4.1-0.20261130201650-25e4329cdfda` (commit `25e4329`), with no local
 replace, because its `IntegrationStore` uses root APIs that are not yet
 tagged. Swap the pseudo-version for a coordinated root tag before releasing
 `stores/postgres`. `stores/postgres/oidc` and `stores/postgres/totp` carry the
