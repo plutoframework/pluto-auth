@@ -22,3 +22,10 @@ for module in . methods/password methods/oidc methods/totp stores/postgres store
   go vet ./...
   go build ./...
 done
+
+# Published module graphs must resolve without the development go.work.
+for module in . methods/password methods/oidc methods/totp stores/postgres stores/postgres/oidc stores/postgres/totp; do
+  cd "$root/$module"
+  GOWORK=off go mod tidy -diff
+  GOWORK=off go test ./...
+done
